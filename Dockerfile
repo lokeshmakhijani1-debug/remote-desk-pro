@@ -13,12 +13,15 @@ FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8080
 WORKDIR /app
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends gosu \
+    && rm -rf /var/lib/apt/lists/*
 COPY backend ./backend
 COPY --from=frontend-build /app/frontend/dist ./frontend/dist
 RUN groupadd --system appgroup \
     && useradd --system --gid appgroup --home-dir /app --no-create-home appuser \
     && chown -R appuser:appgroup /app
-USER appuser
+USER root
 EXPOSE 8080
-CMD ["sh","-c","exec uvicorn backend.main:app --host 0.0.0.0 --port \"${PORT:-8080}\""]
+CMD ["sh","-c","chown appuser:appgroup /data && exec gosu appuser uvicorn backend.main:app --host 0.0.0.0 --port \"${PORT:-8080}\""]
