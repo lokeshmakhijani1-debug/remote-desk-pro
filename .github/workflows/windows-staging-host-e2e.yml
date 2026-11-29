@@ -7,25 +7,15 @@ on:
         description: "Dedicated V2 staging URL"
         required: true
         type: string
-        default: "https://remote-desk-pro-rtij.onrender.com"
       source_run_id:
         description: "Actions run containing the previously built Windows agent"
         required: true
         type: string
-        default: "46046835808"
       artifact_name:
         description: "Existing Windows agent artifact name"
         required: true
         type: string
         default: "RemoteDeskPro-Agent-Windows"
-  push:
-    branches:
-      - feature/v2-bidirectional-automation
-    paths:
-      - "agent/host_agent.py"
-      - "agent/**"
-      - "tests/windows_staging_host_e2e.ps1"
-      - ".github/workflows/windows-staging-host-e2e.yml"
 
 permissions:
   contents: read
@@ -89,9 +79,9 @@ jobs:
       - name: Run real packaged Windows host against V2 staging
         shell: pwsh
         env:
-          RDP_BASE_URL: ${{ inputs.target_url || vars.RDP_STAGING_URL || 'https://remote-desk-pro-rtij.onrender.com' }}
+          RDP_BASE_URL: ${{ inputs.target_url }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:RDP_BASE_URL)) { throw "Provide target_url or configure the RDP_STAGING_URL repository variable." }
+          if ([string]::IsNullOrWhiteSpace($env:RDP_BASE_URL)) { throw "Provide the authorized Railway target_url." }
           New-Item -ItemType Directory -Force "tests/artifacts" | Out-Null
           & "tests/windows_staging_host_e2e.ps1" -BaseUrl $env:RDP_BASE_URL -ExePath "agent/dist/RemoteDeskPro-Agent.exe" -ReportPath "tests/artifacts/windows_staging_host_e2e.json"
           $reportPath = "tests/artifacts/windows_staging_host_e2e.json"
