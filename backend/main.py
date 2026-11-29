@@ -144,7 +144,7 @@ def health():
 
 @app.get("/api/manifest")
 def manifest():
-    git_sha = os.getenv("RENDER_GIT_COMMIT") or os.getenv("GITHUB_SHA") or "68f97796"
+    git_sha = (os.getenv("RAILWAY_GIT_COMMIT_SHA") or os.getenv("RENDER_GIT_COMMIT") or os.getenv("GITHUB_SHA") or "unknown")
     return {
         "name":"Remote Desk Pro",
         "git_sha":git_sha,
