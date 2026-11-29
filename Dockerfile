@@ -8,7 +8,9 @@ COPY frontend/ ./
 RUN npm run build
 
 FROM python:3.12-slim AS runtime
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=10000
+# Railway defaults its service port to 8080; Render injects PORT=10000.
+# Respect the platform-provided PORT instead of pinning the process to one host's port.
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PORT=8080
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
@@ -18,5 +20,5 @@ RUN groupadd --system appgroup \
     && useradd --system --gid appgroup --home-dir /app --no-create-home appuser \
     && chown -R appuser:appgroup /app
 USER appuser
-EXPOSE 10000
-CMD ["uvicorn","backend.main:app","--host","0.0.0.0","--port","10000"]
+EXPOSE 8080
+CMD ["sh","-c","exec uvicorn backend.main:app --host 0.0.0.0 --port \"${PORT:-8080}\""]
