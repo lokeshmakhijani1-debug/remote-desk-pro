@@ -1,16 +1,17 @@
 name: V2 Staging Universal QA Audit
 
 on:
-  push:
-    branches:
-      - feature/v2-bidirectional-automation
-    paths:
-      - ".github/workflows/v2-staging-universal-qa.yml"
-      - ".github/workflows/universal-qa-audit.yml"
-      - "frontend/**"
-      - "backend/**"
-      - "agent/**"
-      - "tests/**"
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Authorized Railway staging URL (HTTPS root URL)"
+        required: true
+        type: string
+      fail_on_findings:
+        description: "Fail the workflow when a configured scanner reports a failure"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -19,8 +20,8 @@ permissions:
 
 jobs:
   staging-audit:
-    name: Run reusable universal audit against V2 staging
+    name: Run reusable universal audit against the supplied staging target
     uses: ./.github/workflows/universal-qa-audit.yml
     with:
-      base_url: https://remote-desk-pro-rtij.onrender.com
-      fail_on_findings: false
+      base_url: ${{ inputs.base_url }}
+      fail_on_findings: ${{ inputs.fail_on_findings }}
