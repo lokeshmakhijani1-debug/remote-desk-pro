@@ -154,6 +154,7 @@ def test_t25_privacy_overlay_registers_emergency_unlock_hotkey():
     assert "WS_EX_NOACTIVATE = 0x08000000" in overlay
     assert "SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED" in overlay
     assert "SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)" in overlay
+    assert "SetLayeredWindowAttributes(hwnd, 0, 255, 0x0002)" in overlay
     assert "root.focus_force()" not in overlay
 
 
