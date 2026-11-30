@@ -175,49 +175,88 @@ class PrivacyBanner:
         try:
             root = tk.Tk()
             self._root = root
+            # Build the window while hidden so Windows never briefly activates or
+            # flashes the desktop before the non-activating styles are installed.
+            root.withdraw()
             root.overrideredirect(True)
             root.attributes("-topmost", True)
             root.configure(bg="#000000")
 
             if os.name == "nt":
-                try:
-                    user32 = ctypes.windll.user32
-                    vx = user32.GetSystemMetrics(76)
-                    vy = user32.GetSystemMetrics(77)
-                    vw = user32.GetSystemMetrics(78) or root.winfo_screenwidth()
-                    vh = user32.GetSystemMetrics(79) or root.winfo_screenheight()
-                    root.geometry(f"{vw}x{vh}+{vx}+{vy}")
-                    root.update_idletasks()
-                    try:
-                        hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
-                        self._hwnd = int(hwnd)
-                        try:
-                            user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x0002)
-                        except Exception:
-                            pass
-                        user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
-                    except Exception:
-                        pass
-                except Exception:
-                    root.geometry(
-                        f"{root.winfo_screenwidth()}x{root.winfo_screenheight()}+0+0"
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                vx = user32.GetSystemMetrics(76)
+                vy = user32.GetSystemMetrics(77)
+                vw = user32.GetSystemMetrics(78) or root.winfo_screenwidth()
+                vh = user32.GetSystemMetrics(79) or root.winfo_screenheight()
+                root.geometry(f"{vw}x{vh}+{vx}+{vy}")
+                root.update_idletasks()
+
+                hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
+                if not hwnd:
+                    raise RuntimeError("Unable to create the privacy overlay window handle")
+                self._hwnd = int(hwnd)
+
+                # WS_EX_NOACTIVATE prevents the black overlay from stealing focus
+                # (the source of the laptop's focus flicker); TOOLWINDOW keeps it
+                # out of the task switcher, and LAYERED makes the opaque fill explicit.
+                get_window_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+                set_window_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+                get_window_long.argtypes = [wintypes.HWND, ctypes.c_int]
+                get_window_long.restype = ctypes.c_ssize_t
+                set_window_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+                set_window_long.restype = ctypes.c_ssize_t
+                GWL_EXSTYLE = -20
+                WS_EX_TOOLWINDOW = 0x00000080
+                WS_EX_LAYERED = 0x00080000
+                WS_EX_NOACTIVATE = 0x08000000
+                ex_style = get_window_long(hwnd, GWL_EXSTYLE)
+                set_window_long(
+                    hwnd,
+                    GWL_EXSTYLE,
+                    ex_style | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
+                )
+
+                # Never blank the physical display unless Windows confirms the
+                # overlay is excluded from screen capture; otherwise the viewer
+                # could receive the black overlay instead of the real desktop.
+                user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+                user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+                if not user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE):
+                    raise OSError(
+                        ctypes.get_last_error(),
+                        "Windows could not exclude the privacy overlay from capture",
                     )
+
+                root.deiconify()
+                root.update_idletasks()
+                user32.SetWindowPos.argtypes = [
+                    wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                    ctypes.c_int, ctypes.c_int, wintypes.UINT,
+                ]
+                user32.SetWindowPos.restype = wintypes.BOOL
+                HWND_TOPMOST = wintypes.HWND(-1)
+                SWP_NOACTIVATE = 0x0010
+                SWP_SHOWWINDOW = 0x0040
+                SWP_FRAMECHANGED = 0x0020
+                if not user32.SetWindowPos(
+                    hwnd, HWND_TOPMOST, vx, vy, vw, vh,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                ):
+                    raise OSError(ctypes.get_last_error(), "Unable to show the privacy overlay")
             else:
                 root.geometry(
                     f"{root.winfo_screenwidth()}x{root.winfo_screenheight()}+0+0"
                 )
+                root.deiconify()
 
             root.bind_all("<Control-Alt-Shift-U>", self._trigger_unlock)
             root.bind_all("<Control-Alt-Shift-u>", self._trigger_unlock)
-            if os.name == "nt":
-                try:
-                    root.focus_force()
-                except Exception:
-                    pass
             self._ready.set()
             root.mainloop()
         except Exception:
-            # Tk may be unavailable in headless sessions; never crash the host agent.
+            # Fail closed: the host agent stays usable and the viewer is never
+            # told that the physical display is blanked unless capture exclusion
+            # and the non-activating overlay both succeeded.
             self._stop_flag.set()
             self._signal_hotkey_stop()
         finally:
