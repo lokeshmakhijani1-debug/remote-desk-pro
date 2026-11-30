@@ -172,3 +172,6 @@ button:disabled { opacity: .62; }
 .screen canvas{width:auto!important;height:auto!important;max-width:100%!important;max-height:100%!important;object-fit:contain!important;align-self:center!important;justify-self:center!important;flex:none}
 .telemetry-hud{pointer-events:none;max-width:calc(100% - 20px);overflow-wrap:anywhere}
 @media(max-width:900px){.screen{min-height:160px}.screen canvas{max-width:100%!important;max-height:100%!important}}
+
+/* MOBILE_FIT_V2 */
+@media(max-width:680px){.layout{width:100dvw;min-height:100dvh;height:auto;overflow-x:hidden}.main{height:auto;min-height:100dvh;overflow:visible}.content{padding:12px 10px 84px}.viewer{margin-top:10px;border-radius:10px}.screen{height:min(54dvh,380px);min-height:200px;width:100%}}

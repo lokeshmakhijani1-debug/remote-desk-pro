@@ -287,6 +287,7 @@ class SessionRecorder:
                 height = int(monitor["height"]) & ~1
                 if width < 2 or height < 2:
                     raise RuntimeError("Primary display dimensions are unavailable")
+                self.folder.mkdir(parents=True, exist_ok=True)
                 writer = imageio_ffmpeg.write_frames(str(self.path), (width, height), fps=self.fps,
                     codec="libx264", pix_fmt_in="rgb24", pix_fmt_out="yuv420p", macro_block_size=2)
                 writer.send(None)
@@ -301,8 +302,18 @@ class SessionRecorder:
                         break
                     frame = capture.grab(monitor)
                     rgb = frame.rgb
-                    if len(rgb) != width * height * 3:
-                        raise RuntimeError("Captured frame dimensions changed during recording")
+                    expected = width * height * 3
+                    if len(rgb) != expected and len(rgb) > 0:
+                        try:
+                            from PIL import Image
+                            fw, fh = int(frame.width), int(frame.height)
+                            if fw > 0 and fh > 0 and len(rgb) == fw * fh * 3:
+                                rgb = Image.frombytes("RGB", (fw, fh), rgb).resize((width, height), Image.Resampling.BILINEAR).tobytes()
+                        except Exception:
+                            pass
+                    if len(rgb) != expected:
+                        self._stop.wait(1 / self.fps)
+                        continue
                     writer.send(rgb)
                     self._stop.wait(1 / self.fps)
                 writer.close()

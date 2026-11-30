@@ -206,6 +206,10 @@ class PrivacyBanner:
                         # Let Tk track the window as visible after the non-activating style is active.
                         root.deiconify()
                         try:
+                            WS_EX_LAYERED = 0x00080000
+                            ex_cur = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                            if not (ex_cur & WS_EX_LAYERED):
+                                user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_cur | WS_EX_LAYERED)
                             user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x0002)
                         except Exception:
                             pass
