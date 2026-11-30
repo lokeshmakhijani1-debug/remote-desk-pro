@@ -288,8 +288,12 @@ class SessionRecorder:
                 if width < 2 or height < 2:
                     raise RuntimeError("Primary display dimensions are unavailable")
                 self.folder.mkdir(parents=True, exist_ok=True)
-                writer = imageio_ffmpeg.write_frames(str(self.path), (width, height), fps=self.fps,
-                    codec="libx264", pix_fmt_in="rgb24", pix_fmt_out="yuv420p", macro_block_size=2)
+                try:
+                    writer = imageio_ffmpeg.write_frames(str(self.path), (width, height), fps=self.fps,
+                        codec="libx264", pix_fmt_in="rgb24", pix_fmt_out="yuv420p", macro_block_size=2)
+                except Exception:
+                    writer = imageio_ffmpeg.write_frames(str(self.path), (width, height), fps=self.fps,
+                        codec="mpeg4", pix_fmt_in="rgb24", pix_fmt_out="yuv420p", macro_block_size=2)
                 writer.send(None)
                 self.started_monotonic = time.monotonic()
                 self._audit("session_started", started_at=datetime.now(timezone.utc).isoformat(),
