@@ -11,6 +11,12 @@ from typing import Callable, Optional
 
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
 SS_BLACKRECT = 0x00000004  # Win32 STATIC-control opaque-black fill style.
+GWL_EXSTYLE = -20
+WS_EX_NOACTIVATE = 0x08000000
+HWND_TOPMOST = -1
+SWP_NOACTIVATE = 0x0010
+SWP_SHOWWINDOW = 0x0040
+SWP_FRAMECHANGED = 0x0020
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
 EMERGENCY_HOTKEY_ID = 0x5244
@@ -175,6 +181,9 @@ class PrivacyBanner:
         try:
             root = tk.Tk()
             self._root = root
+            # Keep the root unmapped until its non-activating Win32 style is installed.
+            if os.name == "nt":
+                root.withdraw()
             root.overrideredirect(True)
             root.attributes("-topmost", True)
             root.configure(bg="#000000")
@@ -191,11 +200,23 @@ class PrivacyBanner:
                     try:
                         hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
                         self._hwnd = int(hwnd)
+                        # Prevent activation/focus stealing when the blackout window appears.
+                        ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE)
                         try:
                             user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x0002)
                         except Exception:
                             pass
                         user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
+                        user32.SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            vx,
+                            vy,
+                            vw,
+                            vh,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                        )
                     except Exception:
                         pass
                 except Exception:
@@ -209,11 +230,6 @@ class PrivacyBanner:
 
             root.bind_all("<Control-Alt-Shift-U>", self._trigger_unlock)
             root.bind_all("<Control-Alt-Shift-u>", self._trigger_unlock)
-            if os.name == "nt":
-                try:
-                    root.focus_force()
-                except Exception:
-                    pass
             self._ready.set()
             root.mainloop()
         except Exception:
