@@ -67,8 +67,8 @@ def enqueue_file_send(path: str) -> None:
     candidate = Path(path).expanduser().resolve()
     if not candidate.is_file():
         raise FileNotFoundError("Selected file does not exist.")
-    if candidate.stat().st_size <= 0 or candidate.stat().st_size > 50 * 1024 * 1024:
-        raise ValueError("Choose a file between 1 byte and 50 MB.")
+    if candidate.stat().st_size <= 0 or candidate.stat().st_size > 5368709120:
+        raise ValueError("Choose a file between 1 byte and 5 GB.")
     _FILE_SEND_QUEUE.put(str(candidate))
 
 def _sha256_file(path: Path) -> str:
@@ -663,8 +663,8 @@ async def run_once(args, stop_event=None):
                     continue
                 try:
                     size = path.stat().st_size
-                    if not 0 < size <= 50 * 1024 * 1024:
-                        set_status("Outgoing file rejected: maximum size is 50 MB")
+                    if not 0 < size <= 5368709120:
+                        set_status("Outgoing file rejected: maximum size is 5 GB")
                         continue
                     digest = await asyncio.to_thread(_sha256_file, path)
                     transfer_id = uuid.uuid4().hex
@@ -908,7 +908,7 @@ async def run_once(args, stop_event=None):
                         transfer_id = str(message.get("transfer_id", ""))
                         name = Path(str(message.get("name", "received-file")).replace("\\", "/")).name[:180]
                         size = int(message["total_size"])
-                        if not transfer_id or not 0 < size <= 50 * 1024 * 1024:
+                        if not transfer_id or not 0 < size <= 5368709120:
                             raise ValueError("Invalid transfer ID or file size")
                         if not await ask_file_consent(name, size):
                             await ws.send(json.dumps({"type":"transfer_error","transfer_id":transfer_id,
@@ -969,7 +969,7 @@ async def run_once(args, stop_event=None):
                     name = str(message.get("name", "received-file"))[:180]
                     size = int(message.get("size", 0))
                     transfer_id = str(message.get("transfer_id", ""))
-                    if 0 < size <= 50 * 1024 * 1024 and transfer_id:
+                    if 0 < size <= 5368709120 and transfer_id:
                         destination = await asyncio.to_thread(choose_save_path, name)
                         if destination:
                             incoming_file = {"id":transfer_id,"size":size,"received":0,"handle":open(destination,"wb")}

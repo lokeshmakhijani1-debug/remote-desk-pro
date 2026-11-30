@@ -12,7 +12,7 @@ from typing import Any
 
 MIN_CHUNK_SIZE = 256 * 1024
 MAX_CHUNK_SIZE = 1024 * 1024
-MAX_FILE_SIZE = 50 * 1024 * 1024
+MAX_FILE_SIZE = 5368709120
 MAX_EXPANSION_RATIO = 100
 _TRANSFER_ID = re.compile(r"^[a-fA-F0-9-]{16,64}$")
 _SHA256 = re.compile(r"^[a-fA-F0-9]{64}$")

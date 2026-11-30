@@ -9,7 +9,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-MAX_FILE_SIZE = 50 * 1024 * 1024
+MAX_FILE_SIZE = 5368709120
 MIN_CHUNK = 64 * 1024
 MAX_CHUNK = 2 * 1024 * 1024
 MAX_RATIO = 100

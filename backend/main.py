@@ -615,7 +615,7 @@ class Hub:
 
 hub = Hub()
 MAX_CLIPBOARD_CHARS = 64 * 1024
-MAX_FILE_BYTES = 50 * 1024 * 1024
+MAX_FILE_BYTES = 5368709120
 MAX_FILE_CHUNK_BYTES = 192 * 1024
 MAX_WS_TEXT_BYTES = 64 * 1024
 MAX_WS_BINARY_BYTES = 8 * 1024 * 1024
@@ -856,6 +856,8 @@ async def host_socket(ws: WebSocket, device_id: str):
                     continue
                 payload = {"type":"telemetry","fps":fps,"ping_ms":ping_ms,"upload_kbps":upload,"download_kbps":download}
                 await hub.relay(device_id, ws, json.dumps(payload))
+            elif kind in ("audio_call_offer", "audio_call_answer", "audio_call_ice", "audio_call_hangup") and hub.is_approved(device_id):
+                await hub.relay(device_id, ws, raw)
             elif kind == "clipboard_update" and hub.is_approved(device_id):
                 if validate_clipboard(event):
                     audit(db, "clipboard.relayed", device.owner_id, device_id, f"characters={len(event['text'])}")
@@ -1035,6 +1037,8 @@ async def viewer_socket(ws: WebSocket, device_id: str):
                     await ws.send_json({"type":"input_pending","operation":"text","detail":"Waiting for host approval"})
                 elif validate_text_event(event):
                     await hub.relay(device_id, ws, raw)
+            elif kind in ("audio_call_offer", "audio_call_answer", "audio_call_ice", "audio_call_hangup") and hub.is_approved(device_id):
+                await hub.relay(device_id, ws, raw)
             elif kind == "clipboard_update" and hub.is_approved(device_id):
                 if validate_clipboard(event):
                     audit(db, "clipboard.relayed", user_id, device_id, f"characters={len(event['text'])}")
