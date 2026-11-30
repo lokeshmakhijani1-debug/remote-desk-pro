@@ -151,6 +151,10 @@ def test_t25_privacy_overlay_registers_emergency_unlock_hotkey():
     assert "msg.message == 0x0312 and msg.wParam == 0x5244" in overlay
     assert "self._stop_flag.set()" in overlay
     assert "user32.UnregisterHotKey(None, 0x5244)" in overlay
+    assert "WS_EX_NOACTIVATE = 0x08000000" in overlay
+    assert "SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED" in overlay
+    assert "SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)" in overlay
+    assert "root.focus_force()" not in overlay
 
 
 def test_t26_floating_dock_exposes_required_remote_actions():
