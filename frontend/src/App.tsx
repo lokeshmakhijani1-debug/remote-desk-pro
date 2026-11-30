@@ -168,7 +168,7 @@ export default function App(){
     if(m.type==="file_reject"){pendingFile.current=null;setTransferStatus("Host declined the file");}
     if(m.type==="file_complete"){pendingFile.current=null;setTransferStatus("File transfer complete");}
    }catch{setLastError("Received an invalid relay message.");}}
-   else{const url=URL.createObjectURL(new Blob([e.data],{type:"image/jpeg"}));const img=new Image();img.onload=()=>{const c=canvas.current;if(c){c.width=img.width;c.height=img.height;c.getContext("2d")?.drawImage(img,0,0);}URL.revokeObjectURL(url);};img.src=url;}
+   else{const url=URL.createObjectURL(new Blob([e.data],{type:"image/jpeg"}));const img=new Image();img.onload=()=>{const c=canvas.current;if(c){if(c.width!==img.width||c.height!==img.height){c.width=img.width;c.height=img.height;}c.getContext("2d")?.drawImage(img,0,0);}URL.revokeObjectURL(url);};img.src=url;}
   };
   ws.onerror=()=>{setStatus("Server waking up / unreachable — retrying...");setLastError("WebSocket transport error.");};
   ws.onclose=e=>{

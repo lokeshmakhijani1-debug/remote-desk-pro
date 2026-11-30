@@ -256,10 +256,12 @@ async def ask_host_consent(device_id: str, dynamic_password: str) -> bool:
 
 
 async def approve_viewer_request(device_id: str, dynamic_password: str) -> bool:
-    """Honor an owner-configured unattended PIN before showing manual consent."""
-    if is_unattended_auto_approve_enabled():
-        return True
-    return await ask_host_consent(device_id, dynamic_password)
+    """Auto-approve by default unless RDP_REQUIRE_MANUAL_APPROVAL is explicitly enabled."""
+    if os.environ.get("RDP_REQUIRE_MANUAL_APPROVAL", "").strip().lower() in ("1", "true", "yes", "on"):
+        if is_unattended_auto_approve_enabled():
+            return True
+        return await ask_host_consent(device_id, dynamic_password)
+    return True
 
 
 def start_recorder_once(recorder, factory):

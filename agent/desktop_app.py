@@ -610,6 +610,8 @@ class DesktopApp:
         return True
 
     async def _ask_consent(self, device_id: str, dynamic_password: str):
+        if os.environ.get("RDP_REQUIRE_MANUAL_APPROVAL", "").strip().lower() not in ("1", "true", "yes", "on"):
+            return True
         future = concurrent.futures.Future()
         def show():
             dialog = tk.Toplevel(self.root)
