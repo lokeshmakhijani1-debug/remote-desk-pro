@@ -50,8 +50,8 @@ def _acquire_single_instance():
     if not handle and ctypes.get_last_error() == 5:
         ctypes.set_last_error(0)
         handle = kernel32.CreateMutexW(None, True, "Local\\RemoteDeskProAgentMutex")
+    if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
-    if ctypes.get_last_error() == 183:
         kernel32.CloseHandle(handle)
         _focus_existing_window()
         return False
