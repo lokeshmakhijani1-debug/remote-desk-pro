@@ -215,6 +215,15 @@ class PrivacyBanner:
                     GWL_EXSTYLE,
                     ex_style | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
                 )
+                user32.SetLayeredWindowAttributes.argtypes = [
+                    wintypes.HWND, wintypes.DWORD, ctypes.c_ubyte, wintypes.DWORD,
+                ]
+                user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
+                if not user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x0002):
+                    raise OSError(
+                        ctypes.get_last_error(),
+                        "Unable to set the privacy overlay to fully opaque",
+                    )
 
                 # Never blank the physical display unless Windows confirms the
                 # overlay is excluded from screen capture; otherwise the viewer
