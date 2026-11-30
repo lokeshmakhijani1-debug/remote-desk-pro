@@ -203,6 +203,8 @@ class PrivacyBanner:
                         # Prevent activation/focus stealing when the blackout window appears.
                         ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
                         user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE)
+                        # Let Tk track the window as visible after the non-activating style is active.
+                        root.deiconify()
                         try:
                             user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x0002)
                         except Exception:
