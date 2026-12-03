@@ -305,7 +305,8 @@ def refresh_device_session(data: RefreshSessionIn, authorization: str | None = H
     if previous.get("sub") != f"viewer:{user.id}:{device.device_id}" or previous.get("role") != user.role:
         raise HTTPException(403, "Viewer session does not belong to this account and device")
     token = issue_token(f"viewer:{user.id}:{device.device_id}", user.role, settings.session_ttl_seconds)
-    return {"session_token": token, "device_id": device.device_id}
+    access_token = issue_token(str(user.id), user.role, settings.session_ttl_seconds)
+    return {"session_token": token, "access_token": access_token, "device_id": device.device_id}
 
 @app.get("/api/admin/audit")
 def audit_logs(authorization: str | None = Header(default=None), db: Session = Depends(db_session)):
