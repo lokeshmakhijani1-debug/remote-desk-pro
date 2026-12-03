@@ -37,7 +37,55 @@ export default function App(){
  const [keyboardOpen,setKeyboardOpen]=useState(false),[keyboardBuffer,setKeyboardBuffer]=useState(""),[zoom,setZoom]=useState(1),[panX,setPanX]=useState(0),[panY,setPanY]=useState(0);
  const [privacyEnabled,setPrivacyEnabled]=useState(false),[autoPrivacy,setAutoPrivacy]=useState(false),[recordingActive,setRecordingActive]=useState(false),[recordingReason,setRecordingReason]=useState<string|null>(null);
  const [sidebarOpen,setSidebarOpen]=useState(()=>{if(typeof window==="undefined")return true;const saved=localStorage.getItem("rdp-sidebar-open");return saved===null?window.innerWidth>900:saved==="true";}),[devicesOpen,setDevicesOpen]=useState(false);
- const [dockOpen,setDockOpen]=useState(false),[audioCallActive,setAudioCallActive]=useState(false),[micMuted,setMicMuted]=useState(false); const pcRef=useRef<RTCPeerConnection|null>(null),localAudioRef=useRef<MediaStream|null>(null),remoteAudioElRef=useRef<HTMLAudioElement|null>(null); async function startAudioCall(){const ws=socket.current;if(!ws||ws.readyState!==WebSocket.OPEN){setToast("Connect to a live session first for audio call.");return;}try{const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});localAudioRef.current=stream;const pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});pcRef.current=pc;stream.getTracks().forEach(t=>pc.addTrack(t,stream));pc.ontrack=ev=>{if(!remoteAudioElRef.current){const el=document.createElement("audio");el.autoplay=true;el.playsInline=true;document.body.appendChild(el);remoteAudioElRef.current=el;}remoteAudioElRef.current.srcObject=ev.streams[0];void remoteAudioElRef.current.play().catch(()=>{});};pc.onicecandidate=ev=>{if(ev.candidate&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:"audio_call_ice",candidate:ev.candidate}));};const offer=await pc.createOffer();await pc.setLocalDescription(offer);ws.send(JSON.stringify({type:"audio_call_offer",sdp:offer}));setAudioCallActive(true);setMicMuted(false);setToast("Audio call started.");}catch(err){setToast(err instanceof Error?err.message:"Microphone permission or audio call failed.");}} function toggleMuteAudio(){const stream=localAudioRef.current;if(!stream)return;const nextMuted=!micMuted;stream.getAudioTracks().forEach(t=>{t.enabled=!nextMuted;});setMicMuted(nextMuted);setToast(nextMuted?"Microphone muted.":"Microphone unmuted.");} function stopAudioCall(){const ws=socket.current;if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:"audio_call_hangup"}));localAudioRef.current?.getTracks().forEach(t=>t.stop());localAudioRef.current=null;pcRef.current?.close();pcRef.current=null;if(remoteAudioElRef.current){remoteAudioElRef.current.srcObject=null;}setAudioCallActive(false);setMicMuted(false);setToast("Audio call ended.");},[recordingSeconds,setRecordingSeconds]=useState(0),[recordingSettingsOpen,setRecordingSettingsOpen]=useState(false),[recordingMaxMinutes,setRecordingMaxMinutes]=useState(()=>{try{return Math.max(1,Math.min(240,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").maxMinutes)||30));}catch{return 30;}}),[recordingRetention,setRecordingRetention]=useState(()=>{try{return Math.max(1,Math.min(100,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").retention)||5));}catch{return 5;}}),[recordingStorageMb,setRecordingStorageMb]=useState(()=>{try{return Math.max(100,Math.min(20480,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").storageMb)||1024));}catch{return 1024;}}),[dockOffset,setDockOffset]=useState({x:0,y:0});
+ const [dockOpen,setDockOpen]=useState(false),[audioCallActive,setAudioCallActive]=useState(false),[micMuted,setMicMuted]=useState(false);
+ const pcRef=useRef<RTCPeerConnection|null>(null),localAudioRef=useRef<MediaStream|null>(null),remoteAudioElRef=useRef<HTMLAudioElement|null>(null);
+ const [recordingSeconds,setRecordingSeconds]=useState(0),[recordingSettingsOpen,setRecordingSettingsOpen]=useState(false),[recordingMaxMinutes,setRecordingMaxMinutes]=useState(()=>{try{return Math.max(1,Math.min(240,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").maxMinutes)||30));}catch{return 30;}}),[recordingRetention,setRecordingRetention]=useState(()=>{try{return Math.max(1,Math.min(100,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").retention)||5));}catch{return 5;}}),[recordingStorageMb,setRecordingStorageMb]=useState(()=>{try{return Math.max(100,Math.min(20480,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").storageMb)||1024));}catch{return 1024;}}),[dockOffset,setDockOffset]=useState({x:0,y:0});
+ async function startAudioCall(){
+  const ws=socket.current;
+  if(!ws||ws.readyState!==WebSocket.OPEN){setToast("Connect to a live session first for audio call.");return;}
+  try{
+   const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
+   localAudioRef.current=stream;
+   const pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
+   pcRef.current=pc;
+   stream.getTracks().forEach(track=>pc.addTrack(track,stream));
+   pc.ontrack=event=>{
+    if(!remoteAudioElRef.current){
+     const element=document.createElement("audio");
+     element.autoplay=true;element.playsInline=true;document.body.appendChild(element);
+     remoteAudioElRef.current=element;
+    }
+    remoteAudioElRef.current.srcObject=event.streams[0];
+    void remoteAudioElRef.current.play().catch(()=>{});
+   };
+   pc.onicecandidate=event=>{
+    if(event.candidate&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:"audio_call_ice",candidate:event.candidate}));
+   };
+   const offer=await pc.createOffer();
+   await pc.setLocalDescription(offer);
+   ws.send(JSON.stringify({type:"audio_call_offer",sdp:offer}));
+   setAudioCallActive(true);setMicMuted(false);setToast("Audio call started.");
+  }catch(error){
+   localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
+   pcRef.current?.close();pcRef.current=null;
+   setAudioCallActive(false);
+   setToast(error instanceof Error?error.message:"Microphone permission or audio call failed.");
+  }
+ }
+ function toggleMuteAudio(){
+  const stream=localAudioRef.current;if(!stream)return;
+  const nextMuted=!micMuted;
+  stream.getAudioTracks().forEach(track=>{track.enabled=!nextMuted;});
+  setMicMuted(nextMuted);setToast(nextMuted?"Microphone muted.":"Microphone unmuted.");
+ }
+ function stopAudioCall(){
+  const ws=socket.current;
+  if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:"audio_call_hangup"}));
+  localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
+  pcRef.current?.close();pcRef.current=null;
+  if(remoteAudioElRef.current){remoteAudioElRef.current.srcObject=null;remoteAudioElRef.current.remove();remoteAudioElRef.current=null;}
+  setAudioCallActive(false);setMicMuted(false);setToast("Audio call ended.");
+ }
  const dockPointer=useRef<{x:number;y:number;offsetX:number;offsetY:number}|null>(null),dockMoved=useRef(false);
  useEffect(()=>{localStorage.setItem("rdp-sidebar-open",String(sidebarOpen));},[sidebarOpen]);
  useEffect(()=>{const target=screenContainer.current;if(!target)return;const refit=()=>{setZoom(1);setPanX(0);setPanY(0);};const observer=new ResizeObserver(refit);observer.observe(target);window.addEventListener("resize",refit,{passive:true});window.addEventListener("orientationchange",refit,{passive:true});return()=>{observer.disconnect();window.removeEventListener("resize",refit);window.removeEventListener("orientationchange",refit);};},[session]);
