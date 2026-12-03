@@ -92,7 +92,10 @@ try {
   await page.getByRole("button",{name:"Lock Host Input"}).first().click();
   await page.getByRole("button",{name:"Unlock Host Input"}).first().waitFor();
   page.on("dialog",dialog=>dialog.accept());
+  await page.getByRole("button",{name:"Black Screen",exact:true}).click();
   await page.getByRole("button",{name:"Lock Windows",exact:true}).first().click();
+  await page.getByRole("button",{name:"Sleep Host",exact:true}).first().click();
+  await page.getByRole("button",{name:"Restart Agent",exact:true}).first().click();
   for(const shortcut of ["Ctrl+C","Ctrl+V","Alt+Tab","Win+D","Esc"])await page.getByRole("button",{name:shortcut,exact:true}).first().click();
   await page.getByLabel("Touch interaction mode").selectOption("direct");
   await page.getByLabel("Touch interaction mode").selectOption("trackpad");
