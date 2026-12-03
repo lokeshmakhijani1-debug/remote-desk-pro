@@ -253,6 +253,10 @@ export default function App(){
    if(e.code===4404){setStatus("Host offline");setLastError("Device is no longer available.");return;}
    if(e.code===4429){setStatus("Another viewer is already connected");setLastError("Only one active viewer is allowed per device.");return;}
    if(e.code===4408){setStatus("Server waking up / unreachable — retrying...");setLastError("Relay handshake timed out.");}
+   localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
+   pcRef.current?.close();pcRef.current=null;pendingAudioIceRef.current=[];
+   if(remoteAudioElRef.current){remoteAudioElRef.current.srcObject=null;remoteAudioElRef.current.remove();remoteAudioElRef.current=null;}
+   setAudioCallActive(false);setMicMuted(false);setHostMicMuted(false);
    const next=attempt+1;setStatus("Reconnecting (Attempt "+next+")...");
    retryTimer.current=window.setTimeout(()=>openViewerSocket(s,next),Math.min(2000*Math.pow(2,Math.min(next-1,4)),30000));
   };
