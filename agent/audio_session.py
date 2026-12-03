@@ -109,8 +109,9 @@ class HostMicrophoneTrack(MediaStreamTrack):
 class AudioSession:
     """One approved viewer/host voice session."""
 
-    def __init__(self, websocket):
+    def __init__(self, websocket, ice_servers=None):
         self.websocket = websocket
+        self.ice_servers = ice_servers
         self.pc = None
         self.microphone = None
         self._pending_candidates = []
