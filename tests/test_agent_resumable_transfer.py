@@ -46,10 +46,12 @@ def test_receiver_accepts_only_identical_retransmission_of_last_chunk(tmp_path):
     payload = b"B" * (MIN_CHUNK * 2)
     receiver = make_receiver(tmp_path / "duplicate.bin", payload)
     chunk = payload[:MIN_CHUNK]
+    last_chunk = payload[MIN_CHUNK:]
     assert receiver.append(0, chunk) == MIN_CHUNK
-    assert receiver.append(0, chunk) == MIN_CHUNK
+    assert receiver.append(MIN_CHUNK, last_chunk) == len(payload)
+    assert receiver.append(MIN_CHUNK, last_chunk) == len(payload)
     with pytest.raises(EndpointTransferError, match="Conflicting retransmission"):
-        receiver.append(0, b"C" * MIN_CHUNK)
+        receiver.append(MIN_CHUNK, b"C" * MIN_CHUNK)
     with pytest.raises(EndpointTransferError, match="Out-of-order"):
         receiver.append(0, chunk)
 
