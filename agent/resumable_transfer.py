@@ -40,12 +40,36 @@ class EndpointFileReceiver:
         self.expected_sha256 = expected_sha256.lower()
         self.chunk_size = chunk_size
         self.compression = compression
-        self.acknowledged: dict[str, str] = {}
+        self._next_offset = 0
+        self._last_offset: int | None = None
+        self._last_digest: str | None = None
         if self.state.exists():
             try:
                 saved = json.loads(self.state.read_text(encoding="utf-8"))
                 if saved.get("transfer_id") == transfer_id and saved.get("sha256") == self.expected_sha256 and self.part.exists():
-                    self.acknowledged = dict(saved.get("acknowledged", {}))
+                    if "next_offset" in saved:
+                        next_offset = saved.get("next_offset")
+                        last_offset = saved.get("last_offset")
+                        last_digest = saved.get("last_digest")
+                        if type(next_offset) is not int or not 0 <= next_offset <= total_size:
+                            raise EndpointTransferError("Invalid persisted resume offset")
+                        if next_offset == 0:
+                            last_offset, last_digest = None, None
+                        elif (last_offset != next_offset - min(chunk_size, next_offset)
+                              or not isinstance(last_digest, str) or not _SHA.fullmatch(last_digest)):
+                            raise EndpointTransferError("Invalid persisted chunk checkpoint")
+                        self._next_offset = next_offset
+                        self._last_offset = last_offset
+                        self._last_digest = last_digest.lower() if last_digest else None
+                    else:
+                        # Migrate legacy per-chunk acknowledgements to a compact checkpoint.
+                        acknowledged = dict(saved.get("acknowledged", {}))
+                        offset = 0
+                        while str(offset) in acknowledged:
+                            self._last_offset = offset
+                            self._last_digest = acknowledged[str(offset)]
+                            offset += min(chunk_size, total_size - offset)
+                        self._next_offset = offset
                 else:
                     self.state.unlink(missing_ok=True)
                     self.part.unlink(missing_ok=True)
@@ -61,16 +85,18 @@ class EndpointFileReceiver:
 
     def _save(self) -> None:
         temporary = self.state.with_suffix(self.state.suffix + ".tmp")
-        temporary.write_text(json.dumps({"transfer_id": self.transfer_id, "sha256": self.expected_sha256,
-                                         "acknowledged": self.acknowledged}), encoding="utf-8")
+        temporary.write_text(json.dumps({
+            "transfer_id": self.transfer_id,
+            "sha256": self.expected_sha256,
+            "next_offset": self._next_offset,
+            "last_offset": self._last_offset,
+            "last_digest": self._last_digest,
+        }, separators=(",", ":")), encoding="utf-8")
         os.replace(temporary, self.state)
 
     @property
     def next_offset(self) -> int:
-        offset = 0
-        while str(offset) in self.acknowledged:
-            offset += min(self.chunk_size, self.total_size - offset)
-        return offset
+        return self._next_offset
 
     def append(self, offset: int, encoded: bytes) -> int:
         if not isinstance(offset, int) or offset < 0 or offset >= self.total_size:
@@ -93,12 +119,11 @@ class EndpointFileReceiver:
                 raise EndpointTransferError("Compression expansion ratio exceeded")
         else:
             decoded = encoded
-        if not decoded or len(decoded) > limit or offset + len(decoded) > self.total_size:
-            raise EndpointTransferError("Chunk length exceeds transfer bounds")
+        if len(decoded) != limit or offset + len(decoded) > self.total_size:
+            raise EndpointTransferError("Chunk length does not match the expected transfer range")
         digest = hashlib.sha256(decoded).hexdigest()
-        key = str(offset)
-        if key in self.acknowledged:
-            if self.acknowledged[key] != digest:
+        if offset == self._last_offset:
+            if self._last_digest != digest:
                 raise EndpointTransferError("Conflicting retransmission")
             return self.next_offset
         if offset != self.next_offset:
@@ -108,7 +133,9 @@ class EndpointFileReceiver:
             stream.write(decoded)
             stream.flush()
             os.fsync(stream.fileno())
-        self.acknowledged[key] = digest
+        self._last_offset = offset
+        self._last_digest = digest
+        self._next_offset = offset + len(decoded)
         self._save()
         return self.next_offset
 
