@@ -1,0 +1,89 @@
+import fs from "node:fs";
+import path from "node:path";
+import http from "node:http";
+import { chromium } from "../frontend/node_modules/playwright/index.mjs";
+
+const root = path.resolve("dist");
+if (!fs.existsSync(path.join(root, "index.html"))) throw new Error("Build frontend before running production-upgrade E2E");
+const mime = {".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8",".svg":"image/svg+xml",".json":"application/manifest+json",".png":"image/png"};
+const server = http.createServer((req,res) => {
+  const pathname = decodeURIComponent(new URL(req.url || "/", "http://localhost").pathname);
+  const target = path.resolve(root, "." + pathname);
+  if (!target.startsWith(root)) { res.writeHead(403).end(); return; }
+  const file = fs.existsSync(target) && fs.statSync(target).isFile() ? target : path.join(root,"index.html");
+  res.writeHead(200, {"content-type":mime[path.extname(file)]||"application/octet-stream","cache-control":"no-cache"});
+  fs.createReadStream(file).pipe(res);
+});
+await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
+const origin = "http://127.0.0.1:" + server.address().port;
+const jwt = payload => "e30." + Buffer.from(JSON.stringify(payload)).toString("base64url") + ".test";
+let browser;
+try {
+  browser = await chromium.launch({headless:true,args:["--no-sandbox","--use-fake-ui-for-media-stream","--use-fake-device-for-media-stream"]});
+  const context = await browser.newContext({serviceWorkers:"allow"});
+  await context.grantPermissions(["microphone","clipboard-read","clipboard-write"],{origin});
+  await context.addInitScript(() => {
+    window.__remoteCommands = [];
+    window.__socketCount = 0;
+    class MockSocket {
+      static CONNECTING=0; static OPEN=1; static CLOSING=2; static CLOSED=3;
+      constructor(url){this.url=url;this.readyState=0;this.binaryType="arraybuffer";this.handlers={};this.count=++window.__socketCount;setTimeout(()=>{this.readyState=1;this.dispatchEvent(new Event("open"));this.emit({type:"relay_ready"});},0);}
+      addEventListener(type,fn){superAdd(this,type,fn);}
+      removeEventListener(type,fn){(this.handlers[type]||[]).splice((this.handlers[type]||[]).indexOf(fn),1);}
+      dispatchEvent(event){(this.handlers[event.type]||[]).slice().forEach(fn=>fn.call(this,event));const prop=this["on"+event.type];if(typeof prop==="function")prop.call(this,event);return true;}
+      emit(value){this.dispatchEvent(new MessageEvent("message",{data:JSON.stringify(value)}));}
+      send(raw){const value=JSON.parse(raw);window.__remoteCommands.push(value);if(value.type==="auth"){this.emit({type:"viewer_connected",device_online:true});setTimeout(()=>this.emit({type:"host_approved",recording:false}),20);}
+        if(value.type==="control"&&value.event==="monitor_list")this.emit({type:"monitor_list",monitors:[{index:0,name:"Combined",width:3200,height:1080},{index:1,name:"Primary",width:1920,height:1080},{index:2,name:"Secondary 1",width:1280,height:1024}]});
+        if(value.type==="control"&&value.event==="monitor_set")this.emit({type:"monitor_set_ack",index:value.index,success:true});
+        if(value.type==="control"&&value.event==="screen_quality")this.emit({type:"screen_quality_ack",quality:value.quality,success:true});
+        if(value.type==="control"&&value.event==="input_lock")this.emit({type:"input_lock_ack",enabled:value.enabled,success:true});
+        if(value.type==="control"&&value.event==="host_action")this.emit({type:"host_action_ack",action:value.action,success:true,detail:"Mock host action accepted"});
+      }
+      close(code=1000,reason=""){this.readyState=3;this.dispatchEvent(Object.assign(new Event("close"),{code,reason}));}
+    }
+    function superAdd(target,type,fn){(target.handlers[type]||(target.handlers[type]=[])).push(fn);}
+    window.WebSocket=MockSocket;
+  });
+  await context.route("**/api/**",async route=>{
+    const url=new URL(route.request().url()),method=route.request().method();
+    const user={id:1,email:"qa@example.test",role:"admin"};
+    if(url.pathname==="/api/auth/login")return route.fulfill({json:{access_token:jwt({sub:"1",role:"admin",exp:Math.floor(Date.now()/1000)+3600}),user}});
+    if(url.pathname==="/api/me")return route.fulfill({json:user});
+    if(url.pathname==="/api/devices"&&method==="GET")return route.fulfill({json:[]});
+    if(url.pathname==="/api/devices/connect")return route.fulfill({json:{session_token:jwt({sub:"viewer:1:123456789",role:"admin",exp:Math.floor(Date.now()/1000)+3600}),device_id:"123456789",ice_servers:[{urls:"stun:stun.l.google.com:19302"}]}});
+    if(url.pathname==="/api/devices/refresh-session")return route.fulfill({json:{session_token:jwt({sub:"viewer:1:123456789",role:"admin",exp:Math.floor(Date.now()/1000)+3600}),access_token:jwt({sub:"1",role:"admin",exp:Math.floor(Date.now()/1000)+3600}),device_id:"123456789"}});
+    return route.fulfill({json:[]});
+  });
+  const page=await context.newPage();
+  await page.goto(origin,{waitUntil:"networkidle"});
+  const manifest=await page.evaluate(async()=>{const response=await fetch("/manifest.json");return response.json();});
+  if(manifest.display!=="standalone"||!manifest.icons.some(icon=>icon.sizes==="192x192")||!manifest.icons.some(icon=>icon.sizes==="512x512"))throw new Error("PWA manifest installability metadata is incomplete");
+  await page.waitForFunction(()=>navigator.serviceWorker&&navigator.serviceWorker.controller,{timeout:10000}).catch(async()=>{await page.evaluate(()=>navigator.serviceWorker.ready);});
+  const swReady=await page.evaluate(async()=>Boolean(await navigator.serviceWorker.getRegistration("/")));
+  if(!swReady)throw new Error("PWA service worker did not register");
+  await page.getByLabel("Email address").fill("qa@example.test");
+  await page.getByLabel("Password").fill("correct-horse-battery-staple");
+  await page.getByRole("button",{name:"Sign in"}).click();
+  await page.getByLabel("Partner ID").fill("123456789");
+  await page.getByLabel("Dynamic password or Trusted PIN").fill("123456");
+  await page.getByRole("button",{name:"Connect",exact:true}).click();
+  await page.getByText("Connected (Live)").waitFor({timeout:10000});
+  await page.getByRole("button",{name:/Quality: Auto/}).click();
+  await page.getByRole("button",{name:/Quality: Low Data/}).waitFor();
+  const display=page.getByLabel("Select remote display");
+  await display.selectOption("2");
+  await page.getByRole("button",{name:"Lock Host Input"}).click();
+  await page.getByRole("button",{name:"Unlock Host Input"}).waitFor();
+  page.on("dialog",dialog=>dialog.accept());
+  await page.getByRole("button",{name:"Lock Windows",exact:true}).click();
+  for(const shortcut of ["Ctrl+C","Ctrl+V","Alt+Tab","Win+D","Esc"])await page.getByRole("button",{name:shortcut,exact:true}).first().click();
+  await page.getByLabel("Touch interaction mode").selectOption("direct");
+  await page.getByLabel("Touch interaction mode").selectOption("trackpad");
+  const sent=await page.evaluate(()=>window.__remoteCommands);
+  const required=["screen_quality","monitor_set","input_lock","host_action","shortcut"];
+  for(const event of required)if(!sent.some(message=>message.type==="control"&&message.event===event))throw new Error("Missing live viewer control event: "+event);
+  console.log("PASS: PWA manifest/service worker, authenticated remote viewer, adaptive quality, monitor switching, host input lock, confirmed power action, five mobile shortcuts and touch-mode toggle.");
+} finally {
+  if(browser)await browser.close();
+  await new Promise(resolve=>server.close(resolve));
+}

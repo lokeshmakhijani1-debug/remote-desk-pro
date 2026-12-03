@@ -1071,6 +1071,7 @@ async def run_once(args, stop_event=None):
                 elif message.get("type") == "control" and streaming.is_set():
                     try:
                         global _ACTIVE_MONITOR_INDEX, _RESTART_REQUESTED
+                        stream_config["last_activity"] = time.monotonic()
                         event_name = message.get("event")
                         if event_name in {"screen_quality", "monitor_list", "monitor_set", "input_lock", "host_action", "shortcut"}:
                             stream_config["last_activity"] = time.monotonic()
