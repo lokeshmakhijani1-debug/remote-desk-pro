@@ -19,6 +19,11 @@ class ScreenStreamPolicy:
     def capture_options(self) -> tuple[tuple[int, int], int]:
         return ((1280, 720), 44) if self.quality == "low_data" else ((1600, 900), 62)
 
+    @staticmethod
+    def should_send_frame(changed: bool, recent_input: bool, initial_frame: bool = False) -> bool:
+        """Send the first frame, changed pixels, or a short post-input refresh."""
+        return bool(initial_frame or changed or recent_input)
+
     def next_interval(self, changed: bool, recent_input: bool = False) -> float:
         """Ramp toward active cadence on motion and settle at 0.8–1 FPS when idle."""
         active_target = 0.34 if self.quality == "low_data" else 0.22
