@@ -702,7 +702,8 @@ def validate_control(event: dict) -> bool:
         return set(event) == {"type", "event", "name"} and event.get("name") in {"copy", "paste", "alt_tab", "show_desktop", "escape"}
 
     if kind == "privacy_screen":
-        return (set(event) == {"type", "event", "enabled", "mode"}
+        allowed = {"event", "enabled", "mode"}
+        return (set(event) in (allowed, allowed | {"type"})
                 and type(event.get("enabled")) is bool and event.get("mode") in {"black", "banner"})
     if kind == "mouse_move":
         try:
