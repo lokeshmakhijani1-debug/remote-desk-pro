@@ -32,9 +32,11 @@ try {
   await context.addInitScript(() => {
     window.__remoteCommands = [];
     window.__socketCount = 0;
+    window.__transferOffset = 0;
+    window.__transferChunks = 0;
     class MockSocket {
       static CONNECTING=0; static OPEN=1; static CLOSING=2; static CLOSED=3;
-      constructor(url){this.url=url;this.readyState=0;this.binaryType="arraybuffer";this.handlers={};this.count=++window.__socketCount;setTimeout(()=>{this.readyState=1;this.dispatchEvent(new Event("open"));this.emit({type:"relay_ready"});},0);}
+      constructor(url){this.url=url;this.readyState=0;this.binaryType="arraybuffer";this.handlers={};this.count=++window.__socketCount;window.__lastSocket=this;setTimeout(()=>{this.readyState=1;this.dispatchEvent(new Event("open"));this.emit({type:"relay_ready"});},0);}
       addEventListener(type,fn){superAdd(this,type,fn);}
       removeEventListener(type,fn){(this.handlers[type]||[]).splice((this.handlers[type]||[]).indexOf(fn),1);}
       dispatchEvent(event){(this.handlers[event.type]||[]).slice().forEach(fn=>fn.call(this,event));const prop=this["on"+event.type];if(typeof prop==="function")prop.call(this,event);return true;}
@@ -45,6 +47,10 @@ try {
         if(value.type==="control"&&value.event==="screen_quality")this.emit({type:"screen_quality_ack",quality:value.quality,success:true});
         if(value.type==="control"&&value.event==="input_lock")this.emit({type:"input_lock_ack",enabled:value.enabled,success:true});
         if(value.type==="control"&&value.event==="host_action")this.emit({type:"host_action_ack",action:value.action,success:true,detail:"Mock host action accepted"});
+        if(value.type==="control"&&value.event==="privacy_screen")this.emit({type:"privacy_screen_ack",enabled:value.enabled,mode:value.mode});
+        if(value.type==="transfer_init"){window.__transferMeta=value;this.emit({type:"transfer_resume_req",transfer_id:value.transfer_id,next_offset:window.__transferOffset});}
+        if(value.type==="transfer_chunk"){const decoded=atob(value.data);window.__transferOffset=value.offset+decoded.length;window.__transferChunks++;this.emit({type:"transfer_ack",transfer_id:value.transfer_id,next_offset:window.__transferOffset});}
+        if(value.type==="transfer_complete")this.emit({type:"transfer_complete",transfer_id:value.transfer_id,sha256:window.__transferMeta?.sha256||"",verified:true});
       }
       close(code=1000,reason=""){this.readyState=3;this.dispatchEvent(Object.assign(new Event("close"),{code,reason}));}
     }
