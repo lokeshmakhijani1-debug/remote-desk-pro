@@ -39,6 +39,7 @@ export default function App(){
  const [clipboardText,setClipboardText]=useState(""),[remoteClipboard,setRemoteClipboard]=useState(""),[transferStatus,setTransferStatus]=useState("");const [transferProgress,setTransferProgress]=useState(0),[transferPaused,setTransferPaused]=useState(false),[useZstd,setUseZstd]=useState(false),[transferVerified,setTransferVerified]=useState(false);const transferOffset=useRef(0),activeTransfer=useRef<ActiveTransfer|null>(null);
  const [keyboardOpen,setKeyboardOpen]=useState(false),[keyboardBuffer,setKeyboardBuffer]=useState(""),[zoom,setZoom]=useState(1),[panX,setPanX]=useState(0),[panY,setPanY]=useState(0);
  const [qualityMode,setQualityMode]=useState<"auto"|"low_data">("auto"),[monitors,setMonitors]=useState<Array<{index:number;name:string;width:number;height:number}>>([]),[selectedMonitor,setSelectedMonitor]=useState(1),[touchMode,setTouchMode]=useState<"direct"|"trackpad">("trackpad"),[localInputLocked,setLocalInputLockedState]=useState(false),[transferSpeed,setTransferSpeed]=useState(0);
+ const qualityModeRef=useRef<"auto"|"low_data">("auto"),selectedMonitorRef=useRef(1);
  const transferStartedAt=useRef(0),audioReconnectWanted=useRef(false);
  const [privacyEnabled,setPrivacyEnabled]=useState(false),[autoPrivacy,setAutoPrivacy]=useState(false),[recordingActive,setRecordingActive]=useState(false),[recordingReason,setRecordingReason]=useState<string|null>(null);
  const [sidebarOpen,setSidebarOpen]=useState(()=>{if(typeof window==="undefined")return true;const saved=localStorage.getItem("rdp-sidebar-open");return saved===null?window.innerWidth>900:saved==="true";}),[devicesOpen,setDevicesOpen]=useState(false);
@@ -131,7 +132,7 @@ export default function App(){
     if(m.type==="host_online")setStatus("Waiting for host approval...");
     if(m.type==="host_offline"){setStatus("Host offline");setLastError("Host relay disconnected.");}
     if(m.type==="host_disconnected"){setStatus("Disconnected by host");setLastError("The host closed the Remote Desk Pro agent.");manualDisconnect.current=true;sessionStorage.removeItem(SESSION_STORAGE_KEY);setSession(null);socket.current?.close(1000,"Host disconnected");}
-    if(m.type==="host_approved"){setStatus("Connected (Live)");setRecordingActive(Boolean(m.recording));setRecordingReason(m.recording_reason==="privacy"?"privacy":null);setToast("Remote session connected.");ws.send(JSON.stringify({type:"control",event:"monitor_list"}));ws.send(JSON.stringify({type:"control",event:"screen_quality",quality:qualityMode}));if(autoPrivacy)ws.send(JSON.stringify({type:"control",event:"privacy_screen",enabled:true,mode:"black"}));if(activeTransfer.current)ws.send(JSON.stringify({type:"transfer_init",transfer_id:activeTransfer.current.transfer_id,name:activeTransfer.current.name,total_size:activeTransfer.current.total_size,sha256:activeTransfer.current.sha256,chunk_size:activeTransfer.current.chunk_size,compression:activeTransfer.current.compression}));if(audioReconnectWanted.current){audioReconnectWanted.current=false;window.setTimeout(()=>void startAudioCall(),350);}}
+    if(m.type==="host_approved"){setStatus("Connected (Live)");setRecordingActive(Boolean(m.recording));setRecordingReason(m.recording_reason==="privacy"?"privacy":null);setToast("Remote session connected.");ws.send(JSON.stringify({type:"control",event:"monitor_list"}));ws.send(JSON.stringify({type:"control",event:"screen_quality",quality:qualityModeRef.current}));if(selectedMonitorRef.current!==1)ws.send(JSON.stringify({type:"control",event:"monitor_set",index:selectedMonitorRef.current}));if(autoPrivacy)ws.send(JSON.stringify({type:"control",event:"privacy_screen",enabled:true,mode:"black"}));if(activeTransfer.current)ws.send(JSON.stringify({type:"transfer_init",transfer_id:activeTransfer.current.transfer_id,name:activeTransfer.current.name,total_size:activeTransfer.current.total_size,sha256:activeTransfer.current.sha256,chunk_size:activeTransfer.current.chunk_size,compression:activeTransfer.current.compression}));if(audioReconnectWanted.current){audioReconnectWanted.current=false;window.setTimeout(()=>void startAudioCall(),350);}}
     if(m.type==="audio_call_answer"){
      const pc=pcRef.current;
      if(pc&&m.sdp&&typeof m.sdp==="object"){
@@ -202,9 +203,9 @@ export default function App(){
     if(m.type==="clipboard_update")setRemoteClipboard(String(m.text||""));
     if(m.type==="input_pending")setTransferStatus(String(m.detail||"Waiting for host approval"));
     if(m.type==="clipboard_ack")setTransferStatus(m.success?"Clipboard pasted successfully on host":String(m.detail||"Host clipboard paste failed"));
-    if(m.type==="screen_quality_ack"){if(m.success)setQualityMode(m.quality==="low_data"?"low_data":"auto");setToast(m.success?"Screen quality updated":"Screen quality change rejected");}
+    if(m.type==="screen_quality_ack"){if(m.success){const nextQuality=m.quality==="low_data"?"low_data":"auto";qualityModeRef.current=nextQuality;setQualityMode(nextQuality);}setToast(m.success?"Screen quality updated":"Screen quality change rejected");}
     if(m.type==="monitor_list"){setMonitors(Array.isArray(m.monitors)?m.monitors:[]);}
-    if(m.type==="monitor_set_ack"){if(m.success)setSelectedMonitor(Number(m.index));setToast(m.success?"Display switched":"Display switch failed");}
+    if(m.type==="monitor_set_ack"){if(m.success){selectedMonitorRef.current=Number(m.index);setSelectedMonitor(Number(m.index));}else{selectedMonitorRef.current=1;setSelectedMonitor(1);}setToast(m.success?"Display switched":"Display switch failed");}
     if(m.type==="input_lock_ack"){setLocalInputLockedState(Boolean(m.enabled));setToast(m.enabled?"Local host input locked (90-second safety timeout)":"Local host input unlocked");}
     if(m.type==="host_action_ack"){setToast(String(m.detail||"Host action completed"));if(m.action==="restart"&&m.success)setStatus("Host agent restarting…");}
     if(m.type==="privacy_screen_ack"){setPrivacyEnabled(Boolean(m.enabled));setToast(m.enabled?"Black screen enabled on host":"Black screen disabled on host");}
@@ -293,9 +294,9 @@ export default function App(){
  function sendWorkflowReplay(){const ws=socket.current;if(ws?.readyState!==WebSocket.OPEN||status!=="Connected (Live)"){setToast("Workflow replay requires an approved live session.");return;}ws.send(JSON.stringify({type:"control",event:"workflow_replay"}));setToast("Requesting replay of the latest host-local workflow…");}
  function togglePrivacy(){const ws=socket.current;if(status!=="Connected (Live)"){setToast("Waiting for host approval before changing host privacy settings.");return;}if(ws?.readyState===WebSocket.OPEN){ws.send(JSON.stringify({type:"control",event:"privacy_screen",enabled:!privacyEnabled,mode:"black"}));setToast("Updating host maintenance banner…");}}
  function sendHostCommand(data:Record<string,unknown>){const ws=socket.current;if(ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:"control",...data}));}
- function toggleScreenQuality(){const next=qualityMode==="auto"?"low_data":"auto";sendHostCommand({event:"screen_quality",quality:next});setQualityMode(next);}
+ function toggleScreenQuality(){const next=qualityMode==="auto"?"low_data":"auto";qualityModeRef.current=next;sendHostCommand({event:"screen_quality",quality:next});setQualityMode(next);}
  function requestMonitors(){sendHostCommand({event:"monitor_list"});}
- function changeMonitor(index:number){sendHostCommand({event:"monitor_set",index});}
+ function changeMonitor(index:number){selectedMonitorRef.current=index;sendHostCommand({event:"monitor_set",index});}
  function toggleLocalInputLock(){sendHostCommand({event:"input_lock",enabled:!localInputLocked,timeout_seconds:90});}
  function runMobileShortcut(name:"copy"|"paste"|"alt_tab"|"show_desktop"|"escape"){sendHostCommand({event:"shortcut",name});}
  function requestHostAction(action:"lock"|"sleep"|"restart"){const labels={lock:"Lock Windows",sleep:"Put the host to sleep",restart:"Restart the Remote Desk Pro agent"};if(!window.confirm("Confirm "+labels[action]+" on the remote Windows host?"))return;sendHostCommand({event:"host_action",action});}
