@@ -637,8 +637,9 @@ class Hub:
 hub = Hub()
 MAX_CLIPBOARD_CHARS = 64 * 1024
 MAX_FILE_BYTES = 5368709120
-MAX_FILE_CHUNK_BYTES = 192 * 1024
-MAX_WS_TEXT_BYTES = 64 * 1024
+MAX_FILE_CHUNK_BYTES = 1024 * 1024
+# JSON/base64 framing expands a 1 MiB file chunk to about 1.4 MiB.
+MAX_WS_TEXT_BYTES = 2 * 1024 * 1024
 MAX_WS_BINARY_BYTES = 8 * 1024 * 1024
 HOST_HEARTBEAT_TIMEOUT_SECONDS = 45
 
@@ -701,7 +702,8 @@ def validate_control(event: dict) -> bool:
         return set(event) == {"type", "event", "name"} and event.get("name") in {"copy", "paste", "alt_tab", "show_desktop", "escape"}
 
     if kind == "privacy_screen":
-        return event.get("enabled") in (True, False) and event.get("mode") in ("black", "banner")
+        return (set(event) == {"type", "event", "enabled", "mode"}
+                and type(event.get("enabled")) is bool and event.get("mode") in {"black", "banner"})
     if kind == "mouse_move":
         try:
             x, y = float(event.get("x")), float(event.get("y"))
@@ -1091,7 +1093,7 @@ async def viewer_socket(ws: WebSocket, device_id: str):
                         chunk = base64.b64decode(event.get("data", ""), validate=True)
                     except Exception:
                         continue
-                    if not 1 <= len(chunk) <= 1024 * 1024 or not isinstance(event.get("offset"), int) or event["offset"] < 0:
+                    if not 1 <= len(chunk) <= MAX_FILE_CHUNK_BYTES or not isinstance(event.get("offset"), int) or event["offset"] < 0:
                         continue
                 elif kind == "transfer_init":
                     try:
