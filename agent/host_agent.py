@@ -25,9 +25,9 @@ except ModuleNotFoundError:
     from agent.privacy_overlay import PrivacyBanner
     from agent.session_recorder import SessionRecorder, list_recordings, delete_recording, read_recording_chunk
 try:
-    from audio_session import AudioSession
+    from audio_session import AudioSession, DEFAULT_AUDIO_ICE_SERVERS
 except ModuleNotFoundError:
-    from agent.audio_session import AudioSession
+    from agent.audio_session import AudioSession, DEFAULT_AUDIO_ICE_SERVERS
 from logging.handlers import RotatingFileHandler
 from io import BytesIO
 try:
@@ -793,7 +793,7 @@ async def run_once(args, stop_event=None):
                     try:
                         if audio_session is not None:
                             await audio_session.close()
-                        audio_session = AudioSession(ws)
+                        audio_session = AudioSession(ws, ice_servers=DEFAULT_AUDIO_ICE_SERVERS)
                         await audio_session.accept_offer(message.get("sdp") or {})
                     except Exception as exc:
                         log.warning("Host audio negotiation failed; screen sharing remains active: %s", exc)
