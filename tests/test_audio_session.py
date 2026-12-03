@@ -18,7 +18,7 @@ def test_microphone_falls_back_to_silence_without_an_audio_device(monkeypatch):
     frame = asyncio.run(track.recv())
     assert frame.sample_rate == 48000
     assert frame.samples == 960
-    assert bytes(frame.planes[0]) == b"\x00" * len(frame.planes[0])
+    assert bytes(frame.planes[0]) == b"\x00" * frame.planes[0].buffer_size
     track.stop()
 
 
