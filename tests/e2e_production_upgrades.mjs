@@ -85,8 +85,8 @@ try {
   if(await page.getByLabel("Text received from host clipboard").inputValue()!=="Host clipboard fixture")throw new Error("Host-to-viewer clipboard synchronization failed");
   await page.getByLabel("Text to send to host clipboard").fill("Viewer clipboard fixture");
   await page.getByRole("button",{name:"Send clipboard & paste"}).click();
-  await page.getByRole("button",{name:/Quality: Auto/}).click();
-  await page.getByRole("button",{name:/Quality: Low Data/}).waitFor();
+  await page.locator('[aria-label="Toggle screen quality"]').click();
+  await page.waitForFunction(()=>document.querySelector('[aria-label="Toggle screen quality"]')?.textContent?.includes("Low Data"),null,{timeout:5000});
   const display=page.getByLabel("Select remote display");
   await display.selectOption("2");
   await page.getByRole("button",{name:"Lock Host Input"}).first().click();
