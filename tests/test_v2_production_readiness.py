@@ -89,6 +89,9 @@ def test_frontend_large_file_hash_is_incremental_and_no_whole_file_digest():
     assert "blob.arrayBuffer()" not in source
     assert "blob.slice(offset" in hasher
     assert "chunkSize = 1024 * 1024" in hasher
+    host = (ROOT / "agent" / "host_agent.py").read_text(encoding="utf-8")
+    assert "policy.should_send_frame" in host
+    assert "if should_send:" in host
 
 
 def test_session_refresh_and_reconnect_paths_remain_wired():
@@ -98,6 +101,9 @@ def test_session_refresh_and_reconnect_paths_remain_wired():
     assert '"/api/devices/refresh-session"' in frontend
     assert "Math.pow(2,Math.min(next-1,4))" in frontend
     assert "audioReconnectWanted.current=audioReconnectWanted.current||audioCallWantedRef.current" in frontend
+    assert "sessionRef.current??s" in frontend
+    assert "sessionRef.current=nextSession" in frontend
+    assert "navigator.storage.persist()" in frontend
 
 
 def test_pwa_manifest_and_service_worker_keep_realtime_endpoints_network_only():
