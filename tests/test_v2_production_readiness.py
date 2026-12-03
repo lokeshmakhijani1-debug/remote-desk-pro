@@ -73,6 +73,7 @@ def test_windows_only_hooks_fail_closed_on_linux(monkeypatch):
     assert host_controls.perform_power_action("lock")["success"] is False
     assert host_controls.perform_power_action("sleep")["success"] is False
     assert host_controls.schedule_agent_restart() is False
+    assert host_controls.perform_shortcut("copy") is False
     assert host_controls.local_input_is_locked() is False
 
 
