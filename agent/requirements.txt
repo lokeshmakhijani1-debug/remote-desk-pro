@@ -12,3 +12,5 @@ imageio-ffmpeg>=0.6,<1
 
 pywinauto>=0.6.9,<1
 pytesseract>=0.3.13,<1
+aiortc>=1.13,<2
+sounddevice>=0.5,<1
