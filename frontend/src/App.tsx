@@ -38,7 +38,7 @@ export default function App(){
  const [privacyEnabled,setPrivacyEnabled]=useState(false),[autoPrivacy,setAutoPrivacy]=useState(false),[recordingActive,setRecordingActive]=useState(false),[recordingReason,setRecordingReason]=useState<string|null>(null);
  const [sidebarOpen,setSidebarOpen]=useState(()=>{if(typeof window==="undefined")return true;const saved=localStorage.getItem("rdp-sidebar-open");return saved===null?window.innerWidth>900:saved==="true";}),[devicesOpen,setDevicesOpen]=useState(false);
  const [dockOpen,setDockOpen]=useState(false),[audioCallActive,setAudioCallActive]=useState(false),[micMuted,setMicMuted]=useState(false);
- const pcRef=useRef<RTCPeerConnection|null>(null),localAudioRef=useRef<MediaStream|null>(null),remoteAudioElRef=useRef<HTMLAudioElement|null>(null);
+ const pcRef=useRef<RTCPeerConnection|null>(null),localAudioRef=useRef<MediaStream|null>(null),remoteAudioElRef=useRef<HTMLAudioElement|null>(null),pendingAudioIceRef=useRef<RTCIceCandidateInit[]>([]);
  const [recordingSeconds,setRecordingSeconds]=useState(0),[recordingSettingsOpen,setRecordingSettingsOpen]=useState(false),[recordingMaxMinutes,setRecordingMaxMinutes]=useState(()=>{try{return Math.max(1,Math.min(240,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").maxMinutes)||30));}catch{return 30;}}),[recordingRetention,setRecordingRetention]=useState(()=>{try{return Math.max(1,Math.min(100,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").retention)||5));}catch{return 5;}}),[recordingStorageMb,setRecordingStorageMb]=useState(()=>{try{return Math.max(100,Math.min(20480,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").storageMb)||1024));}catch{return 1024;}}),[dockOffset,setDockOffset]=useState({x:0,y:0});
  async function startAudioCall(){
   const ws=socket.current;
@@ -52,7 +52,7 @@ export default function App(){
    pc.ontrack=event=>{
     if(!remoteAudioElRef.current){
      const element=document.createElement("audio");
-     element.autoplay=true;element.playsInline=true;document.body.appendChild(element);
+     element.autoplay=true;document.body.appendChild(element);
      remoteAudioElRef.current=element;
     }
     remoteAudioElRef.current.srcObject=event.streams[0];
@@ -82,7 +82,7 @@ export default function App(){
   const ws=socket.current;
   if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:"audio_call_hangup"}));
   localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
-  pcRef.current?.close();pcRef.current=null;
+  pcRef.current?.close();pcRef.current=null;pendingAudioIceRef.current=[];
   if(remoteAudioElRef.current){remoteAudioElRef.current.srcObject=null;remoteAudioElRef.current.remove();remoteAudioElRef.current=null;}
   setAudioCallActive(false);setMicMuted(false);setToast("Audio call ended.");
  }
@@ -114,6 +114,31 @@ export default function App(){
     if(m.type==="host_offline"){setStatus("Host offline");setLastError("Host relay disconnected.");}
     if(m.type==="host_disconnected"){setStatus("Disconnected by host");setLastError("The host closed the Remote Desk Pro agent.");manualDisconnect.current=true;sessionStorage.removeItem(SESSION_STORAGE_KEY);setSession(null);socket.current?.close(1000,"Host disconnected");}
     if(m.type==="host_approved"){setStatus("Connected (Live)");setRecordingActive(Boolean(m.recording));setRecordingReason(m.recording_reason==="privacy"?"privacy":null);setToast("Remote session connected.");if(autoPrivacy)ws.send(JSON.stringify({type:"control",event:"privacy_screen",enabled:true,mode:"black"}));if(activeTransfer.current)ws.send(JSON.stringify({type:"transfer_init",transfer_id:activeTransfer.current.transfer_id,name:activeTransfer.current.name,total_size:activeTransfer.current.total_size,sha256:activeTransfer.current.sha256,chunk_size:activeTransfer.current.chunk_size,compression:activeTransfer.current.compression}));}
+    if(m.type==="audio_call_answer"){
+     const pc=pcRef.current;
+     if(pc&&m.sdp&&typeof m.sdp==="object"){
+      try{
+       await pc.setRemoteDescription(new RTCSessionDescription(m.sdp as RTCSessionDescriptionInit));
+       const pending=pendingAudioIceRef.current.splice(0);
+       for(const candidate of pending)await pc.addIceCandidate(new RTCIceCandidate(candidate));
+       setToast("Audio link established.");
+      }catch(error){setToast(error instanceof Error?error.message:"Audio answer could not be applied.");}
+     }
+    }
+    if(m.type==="audio_call_ice"&&m.candidate&&typeof m.candidate==="object"){
+     const candidate=m.candidate as RTCIceCandidateInit,pc=pcRef.current;
+     if(pc?.remoteDescription){
+      void pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(error=>setToast(error instanceof Error?error.message:"Audio network candidate rejected."));
+     }else{
+      pendingAudioIceRef.current.push(candidate);
+     }
+    }
+    if(m.type==="audio_call_hangup"){
+     localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
+     pcRef.current?.close();pcRef.current=null;pendingAudioIceRef.current=[];
+     if(remoteAudioElRef.current){remoteAudioElRef.current.srcObject=null;remoteAudioElRef.current.remove();remoteAudioElRef.current=null;}
+     setAudioCallActive(false);setMicMuted(false);setToast("Host ended the audio call.");
+    }
     if(m.type==="transfer_init"){
      const transferId=String(m.transfer_id||""),size=Number(m.total_size||0),existing=incomingTransfer.current;
      if(!transferId||size<=0||size>5368709120){ws.send(JSON.stringify({type:"transfer_error",transfer_id:transferId,detail:"Invalid incoming file metadata"}));}
@@ -324,7 +349,7 @@ export default function App(){
   }catch(e){setWorkflowMessage(e instanceof Error?e.message:"Import failed");}
  }
 
- function disconnect(explicitEnd=true){manualDisconnect.current=true;if(retryTimer.current)window.clearTimeout(retryTimer.current);if(heartbeatTimer.current)window.clearInterval(heartbeatTimer.current);if(explicitEnd){sessionStorage.removeItem(SESSION_STORAGE_KEY);if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:"viewer_end"}));}socket.current?.close(1000,explicitEnd?"Viewer ended session":"Viewer signed out");socket.current=null;setSession(null);setControl(false);setPrivacyEnabled(false);setRecordingActive(false);setStatus("Ready to connect");setLatency(null);}
+ function disconnect(explicitEnd=true){if(audioCallActive)stopAudioCall();manualDisconnect.current=true;if(retryTimer.current)window.clearTimeout(retryTimer.current);if(heartbeatTimer.current)window.clearInterval(heartbeatTimer.current);if(explicitEnd){sessionStorage.removeItem(SESSION_STORAGE_KEY);if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:"viewer_end"}));}socket.current?.close(1000,explicitEnd?"Viewer ended session":"Viewer signed out");socket.current=null;setSession(null);setControl(false);setPrivacyEnabled(false);setRecordingActive(false);setStatus("Ready to connect");setLatency(null);}
  function logout(){disconnect(false);localStorage.removeItem("rdp-token");setToken("");setUser(null);}
  useEffect(()=>()=>{manualDisconnect.current=true;if(retryTimer.current)window.clearTimeout(retryTimer.current);if(heartbeatTimer.current)window.clearInterval(heartbeatTimer.current);socket.current?.close();},[]);
  if(!token||!user)return <main className="auth-shell"><section className="auth-card" aria-labelledby="auth-title"><div className="mark"><MonitorUp size={26}/></div><small className="eyebrow">REMOTE ACCESS PLATFORM</small><h1 id="auth-title">{register?"Create your workspace":"Welcome back"}</h1><p>Connect to your computers with a secure remote session.</p><label htmlFor="auth-email">Email address</label><input id="auth-email" name="email" type="email" autoComplete="email" aria-label="Email address" value={email} onChange={e=>setEmail(e.target.value)} placeholder="Email address"/><label htmlFor="auth-password">Password</label><input id="auth-password" name="password" type="password" autoComplete={register?"new-password":"current-password"} aria-label="Password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Minimum 12 characters"/>{error&&<div className="error">{error}</div>}<button className="primary wide" onClick={()=>void auth()}>{register?"Create account":"Sign in"}</button><button className="link wide" onClick={()=>setRegister(v=>!v)}>{register?"Already have an account? Sign in":"Create an account"}</button><div className="hint"><ShieldCheck size={14}/> First account is workspace admin</div>{SUPPORT_EMAIL&&<a className="support-link" href={"mailto:"+SUPPORT_EMAIL}>Contact support</a>}</section></main>;
