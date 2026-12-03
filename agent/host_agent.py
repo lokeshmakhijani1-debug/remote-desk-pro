@@ -24,6 +24,10 @@ try:
 except ModuleNotFoundError:
     from agent.privacy_overlay import PrivacyBanner
     from agent.session_recorder import SessionRecorder, list_recordings, delete_recording, read_recording_chunk
+try:
+    from audio_session import AudioSession
+except ModuleNotFoundError:
+    from agent.audio_session import AudioSession
 from logging.handlers import RotatingFileHandler
 from io import BytesIO
 try:
@@ -602,6 +606,7 @@ async def run_once(args, stop_event=None):
             log.warning("Discarded invalid outgoing transfer checkpoint", exc_info=True)
         streaming = asyncio.Event()
         viewer_id = "unknown"
+        audio_session = None
         recorder = None
         privacy_banner = None
         telemetry = TelemetryTracker()
@@ -784,6 +789,34 @@ async def run_once(args, stop_event=None):
                     else:
                         await ws.send(json.dumps({"type":"host_denied"}))
                         set_status("Connection denied by host")
+                elif message.get("type") == "audio_call_offer" and streaming.is_set():
+                    try:
+                        if audio_session is not None:
+                            await audio_session.close()
+                        audio_session = AudioSession(ws)
+                        await audio_session.accept_offer(message.get("sdp") or {})
+                    except Exception as exc:
+                        log.warning("Host audio negotiation failed; screen sharing remains active: %s", exc)
+                        if audio_session is not None:
+                            await audio_session.close()
+                            audio_session = None
+                        try:
+                            await ws.send(json.dumps({"type": "audio_call_error", "detail": "Host audio could not be started"}))
+                        except Exception:
+                            pass
+                elif message.get("type") == "audio_call_ice" and streaming.is_set():
+                    try:
+                        if audio_session is not None:
+                            await audio_session.add_ice_candidate(message.get("candidate") or {})
+                    except Exception:
+                        log.warning("Host audio ICE candidate rejected; screen sharing remains active", exc_info=True)
+                elif message.get("type") == "audio_call_host_mute" and streaming.is_set():
+                    if audio_session is not None:
+                        audio_session.set_muted(bool(message.get("muted")))
+                elif message.get("type") == "audio_call_hangup":
+                    if audio_session is not None:
+                        await audio_session.close()
+                        audio_session = None
                 elif message.get("type") == "recording_list" and streaming.is_set():
                     try:
                         recordings = await asyncio.to_thread(list_recordings)
@@ -837,6 +870,9 @@ async def run_once(args, stop_event=None):
                         await ws.send(json.dumps({"type": "recording_status", "active": False,
                                                   "detail": "Recording command failed: " + str(exc)[:180]}))
                 elif message.get("type") == "viewer_left":
+                    if audio_session is not None:
+                        await audio_session.close()
+                        audio_session = None
                     _set_privacy_screen_active(False)
                     release_all_inputs()
                     streaming.clear()
@@ -1054,6 +1090,11 @@ async def run_once(args, stop_event=None):
                         if message.get("event") == "privacy_screen":
                             await ws.send(json.dumps({"type":"privacy_screen_ack","enabled":False,"mode":"banner","detail":"Maintenance banner could not be applied"}))
         finally:
+            if audio_session is not None:
+                try:
+                    await audio_session.close()
+                except Exception:
+                    log.warning("Host audio cleanup failed", exc_info=True)
             try:
                 release_all_inputs()
             except Exception:
