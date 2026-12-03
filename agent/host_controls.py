@@ -70,6 +70,7 @@ def set_local_input_locked(enabled: bool, timeout_seconds: int = 90) -> bool:
             return True
 
         def hold_blocked_input() -> None:
+            global _LOCK_RELEASE, _LOCK_THREAD, _INPUT_LOCKED
             import ctypes
             user32 = None
             try:
