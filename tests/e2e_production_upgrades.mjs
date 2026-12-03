@@ -67,7 +67,7 @@ try {
   await page.getByLabel("Partner ID").fill("123456789");
   await page.getByLabel("Dynamic password or Trusted PIN").fill("123456");
   await page.getByRole("button",{name:"Connect",exact:true}).click();
-  await page.getByText("Connected (Live)").waitFor({timeout:10000});
+  await page.locator(".connection-state").filter({hasText:"Connected (Live)"}).waitFor({timeout:10000});
   await page.getByLabel("Text received from host clipboard").waitFor();
   if(await page.getByLabel("Text received from host clipboard").inputValue()!=="Host clipboard fixture")throw new Error("Host-to-viewer clipboard synchronization failed");
   await page.getByLabel("Text to send to host clipboard").fill("Viewer clipboard fixture");
