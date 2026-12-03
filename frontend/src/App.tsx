@@ -41,7 +41,7 @@ export default function App(){
  const [privacyEnabled,setPrivacyEnabled]=useState(false),[autoPrivacy,setAutoPrivacy]=useState(false),[recordingActive,setRecordingActive]=useState(false),[recordingReason,setRecordingReason]=useState<string|null>(null);
  const [sidebarOpen,setSidebarOpen]=useState(()=>{if(typeof window==="undefined")return true;const saved=localStorage.getItem("rdp-sidebar-open");return saved===null?window.innerWidth>900:saved==="true";}),[devicesOpen,setDevicesOpen]=useState(false);
  const [dockOpen,setDockOpen]=useState(false),[audioCallActive,setAudioCallActive]=useState(false),[micMuted,setMicMuted]=useState(false),[hostMicMuted,setHostMicMuted]=useState(false);
- const pcRef=useRef<RTCPeerConnection|null>(null),localAudioRef=useRef<MediaStream|null>(null),remoteAudioElRef=useRef<HTMLAudioElement|null>(null),pendingAudioIceRef=useRef<RTCIceCandidateInit[]>([]);
+ const pcRef=useRef<RTCPeerConnection|null>(null),localAudioRef=useRef<MediaStream|null>(null),remoteAudioElRef=useRef<HTMLAudioElement|null>(null),pendingAudioIceRef=useRef<RTCIceCandidateInit[]>([]),audioCallWantedRef=useRef(false);
  const [recordingSeconds,setRecordingSeconds]=useState(0),[recordingSettingsOpen,setRecordingSettingsOpen]=useState(false),[recordingMaxMinutes,setRecordingMaxMinutes]=useState(()=>{try{return Math.max(1,Math.min(240,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").maxMinutes)||30));}catch{return 30;}}),[recordingRetention,setRecordingRetention]=useState(()=>{try{return Math.max(1,Math.min(100,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").retention)||5));}catch{return 5;}}),[recordingStorageMb,setRecordingStorageMb]=useState(()=>{try{return Math.max(100,Math.min(20480,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").storageMb)||1024));}catch{return 1024;}}),[dockOffset,setDockOffset]=useState({x:0,y:0});
  async function startAudioCall(){
   const ws=socket.current;
@@ -49,6 +49,7 @@ export default function App(){
   try{
    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
    localAudioRef.current=stream;
+   audioCallWantedRef.current=true;
    const pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
    pcRef.current=pc;
    for(const track of stream.getTracks()){
@@ -93,6 +94,7 @@ export default function App(){
  function toggleHostMic(){const ws=socket.current;if(!ws||ws.readyState!==WebSocket.OPEN)return;const next=!hostMicMuted;ws.send(JSON.stringify({type:"audio_call_host_mute",muted:next}));setHostMicMuted(next);setToast(next?"Host microphone muted.":"Host microphone unmuted.");}
  function stopAudioCall(){
   const ws=socket.current;
+  audioCallWantedRef.current=false;audioReconnectWanted.current=false;
   if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:"audio_call_hangup"}));
   localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
   pcRef.current?.close();pcRef.current=null;pendingAudioIceRef.current=[];
@@ -148,6 +150,7 @@ export default function App(){
     }
     if(m.type==="audio_call_error"){setToast(String(m.detail||"Host audio unavailable; screen sharing is unaffected."));}
     if(m.type==="audio_call_hangup"){
+     audioCallWantedRef.current=false;audioReconnectWanted.current=false;
      localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
      pcRef.current?.close();pcRef.current=null;pendingAudioIceRef.current=[];
      if(remoteAudioElRef.current){remoteAudioElRef.current.srcObject=null;remoteAudioElRef.current.remove();remoteAudioElRef.current=null;}
@@ -270,7 +273,7 @@ export default function App(){
    if(e.code===4404){setStatus("Host offline");setLastError("Device is no longer available.");return;}
    if(e.code===4429){setStatus("Another viewer is already connected");setLastError("Only one active viewer is allowed per device.");return;}
    if(e.code===4408){setStatus("Server waking up / unreachable — retrying...");setLastError("Relay handshake timed out.");}
-   audioReconnectWanted.current=audioReconnectWanted.current||audioCallActive;
+   audioReconnectWanted.current=audioReconnectWanted.current||audioCallWantedRef.current;
    localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
    pcRef.current?.close();pcRef.current=null;pendingAudioIceRef.current=[];
    if(remoteAudioElRef.current){remoteAudioElRef.current.srcObject=null;remoteAudioElRef.current.remove();remoteAudioElRef.current=null;}
@@ -280,7 +283,7 @@ export default function App(){
   };
  }
  async function connect(){setError("");if(socket.current){manualDisconnect.current=true;if(retryTimer.current)window.clearTimeout(retryTimer.current);socket.current.close(1000,"Switching viewer target");socket.current=null;}manualDisconnect.current=false;attemptRef.current=0;try{const s=await request<Session>("/api/devices/connect",token,{device_id:partnerId,password:partnerPassword});const persisted:PersistedSession={sessionId:s.session_token,deviceId:s.device_id,viewerToken:s.session_token};sessionStorage.setItem(SESSION_STORAGE_KEY,JSON.stringify(persisted));setSession(s);openViewerSocket(s,0);}catch(e){const message=e instanceof Error?e.message:"Connection failed";setLastError(message);setStatus(message.toLowerCase().includes("offline")?"Host offline":message.toLowerCase().includes("password")?"Invalid/expired password":"Connection failed");setError(message);}}
- useEffect(()=>{if(!session||!token)return;let timer=0;let stopped=false;const schedule=()=>{if(stopped)return;const expires=tokenExpiry(session.session_token);const seconds=expires-Date.now()/1000;timer=window.setTimeout(refreshTokens,Math.max(15000,(seconds-300)*1000));};const refreshTokens=async()=>{if(stopped)return;try{const renewed=await request<{session_token:string;access_token:string}>("/api/devices/refresh-session",token,{device_id:session.device_id,session_token:session.session_token});if(stopped)return;const nextSession={...session,session_token:renewed.session_token};setSession(nextSession);sessionStorage.setItem(SESSION_STORAGE_KEY,JSON.stringify({sessionId:renewed.session_token,deviceId:session.device_id,viewerToken:renewed.session_token}));localStorage.setItem("rdp-token",renewed.access_token);setToken(renewed.access_token);}catch(error){if(!stopped){setLastError("Secure session refresh is temporarily unavailable; retrying automatically.");timer=window.setTimeout(refreshTokens,30000);}}};schedule();return()=>{stopped=true;window.clearTimeout(timer);};},[session?.session_token,session?.device_id,token]);
+ useEffect(()=>{if(!session||!token)return;let timer=0;let stopped=false;const schedule=()=>{if(stopped)return;const expires=tokenExpiry(session.session_token);const seconds=expires-Date.now()/1000;timer=window.setTimeout(refreshTokens,Math.max(1000,(seconds-300)*1000));};const refreshTokens=async()=>{if(stopped)return;try{const renewed=await request<{session_token:string;access_token:string}>("/api/devices/refresh-session",token,{device_id:session.device_id,session_token:session.session_token});if(stopped)return;const nextSession={...session,session_token:renewed.session_token};setSession(nextSession);sessionStorage.setItem(SESSION_STORAGE_KEY,JSON.stringify({sessionId:renewed.session_token,deviceId:session.device_id,viewerToken:renewed.session_token}));localStorage.setItem("rdp-token",renewed.access_token);setToken(renewed.access_token);}catch(error){if(!stopped){setLastError("Secure session refresh is temporarily unavailable; retrying automatically.");timer=window.setTimeout(refreshTokens,30000);}}};schedule();return()=>{stopped=true;window.clearTimeout(timer);};},[session?.session_token,session?.device_id,token]);
  function sendControl(data:Record<string,unknown>,force=false){if((control||force)&&socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:"control",...data}));}
  function sendText(value:string){if(value&&socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:"text",text:value}));}
  function sendTextKey(key:string){if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:"text",text:"",key}));}

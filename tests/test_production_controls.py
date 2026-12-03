@@ -71,3 +71,36 @@ def test_refresh_session_requires_a_validated_existing_viewer_session():
     source = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
     assert '@app.post("/api/devices/refresh-session")' in source
     assert 'previous.get("sub") != f"viewer:{user.id}:{device.device_id}"' in source
+
+
+def test_touch_modes_pinch_zoom_clipboard_and_auto_reconnect_contracts():
+    app = (ROOT / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
+    assert 'touchMode==="direct"' in app and "value={touchMode}" in app
+    assert 'gesture.current={mode:"pinch"' in app and "Math.hypot(points[1].x-points[0].x" in app
+    assert "audioCallWantedRef.current" in app and "audioReconnectWanted.current" in app
+    assert "clipboard_update" in app and "clipboard_paste" in app
+    assert "Math.random()*0.4" in app
+
+
+def test_pwa_worker_never_caches_authenticated_api_or_websocket_traffic():
+    worker = (ROOT / "frontend" / "public" / "sw.js").read_text(encoding="utf-8")
+    manifest = (ROOT / "frontend" / "public" / "manifest.json").read_text(encoding="utf-8")
+    assert 'url.pathname.startsWith("/api/")' in worker
+    assert 'url.pathname.startsWith("/ws/")' in worker
+    assert '"display": "standalone"' in manifest
+    assert '"sizes": "192x192"' in manifest and '"sizes": "512x512"' in manifest
+
+
+def test_large_file_transfer_contract_retains_five_gib_limit_and_ack_resume():
+    app = (ROOT / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
+    host = (ROOT / "agent" / "host_agent.py").read_text(encoding="utf-8")
+    assert "file.size>5368709120" in app
+    assert "transfer_resume_req" in app and "transfer_ack" in app
+    assert "EndpointFileReceiver" in host and "transfer_resume_req" in host
+
+
+def test_host_input_lock_is_always_released_on_session_cleanup():
+    host = (ROOT / "agent" / "host_agent.py").read_text(encoding="utf-8")
+    controls = (ROOT / "agent" / "host_controls.py").read_text(encoding="utf-8")
+    assert "set_local_input_locked(False)" in host
+    assert "threading.Timer(timeout, watchdog_unlock)" in controls

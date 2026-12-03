@@ -32,7 +32,7 @@ try {
       removeEventListener(type,fn){(this.handlers[type]||[]).splice((this.handlers[type]||[]).indexOf(fn),1);}
       dispatchEvent(event){(this.handlers[event.type]||[]).slice().forEach(fn=>fn.call(this,event));const prop=this["on"+event.type];if(typeof prop==="function")prop.call(this,event);return true;}
       emit(value){this.dispatchEvent(new MessageEvent("message",{data:JSON.stringify(value)}));}
-      send(raw){const value=JSON.parse(raw);window.__remoteCommands.push(value);if(value.type==="auth"){this.emit({type:"viewer_connected",device_online:true});setTimeout(()=>this.emit({type:"host_approved",recording:false}),20);}
+      send(raw){const value=JSON.parse(raw);window.__remoteCommands.push(value);if(value.type==="auth"){this.emit({type:"viewer_connected",device_online:true});setTimeout(()=>{this.emit({type:"host_approved",recording:false});this.emit({type:"clipboard_update",text:"Host clipboard fixture"});},20);}
         if(value.type==="control"&&value.event==="monitor_list")this.emit({type:"monitor_list",monitors:[{index:0,name:"Combined",width:3200,height:1080},{index:1,name:"Primary",width:1920,height:1080},{index:2,name:"Secondary 1",width:1280,height:1024}]});
         if(value.type==="control"&&value.event==="monitor_set")this.emit({type:"monitor_set_ack",index:value.index,success:true});
         if(value.type==="control"&&value.event==="screen_quality")this.emit({type:"screen_quality_ack",quality:value.quality,success:true});
@@ -68,6 +68,10 @@ try {
   await page.getByLabel("Dynamic password or Trusted PIN").fill("123456");
   await page.getByRole("button",{name:"Connect",exact:true}).click();
   await page.getByText("Connected (Live)").waitFor({timeout:10000});
+  await page.getByLabel("Text received from host clipboard").waitFor();
+  if(await page.getByLabel("Text received from host clipboard").inputValue()!=="Host clipboard fixture")throw new Error("Host-to-viewer clipboard synchronization failed");
+  await page.getByLabel("Text to send to host clipboard").fill("Viewer clipboard fixture");
+  await page.getByRole("button",{name:"Send clipboard & paste"}).click();
   await page.getByRole("button",{name:/Quality: Auto/}).click();
   await page.getByRole("button",{name:/Quality: Low Data/}).waitFor();
   const display=page.getByLabel("Select remote display");
@@ -80,6 +84,7 @@ try {
   await page.getByLabel("Touch interaction mode").selectOption("direct");
   await page.getByLabel("Touch interaction mode").selectOption("trackpad");
   const sent=await page.evaluate(()=>window.__remoteCommands);
+  if(!sent.some(message=>message.type==="clipboard_paste"&&message.text==="Viewer clipboard fixture"))throw new Error("Viewer-to-host clipboard synchronization failed");
   const required=["screen_quality","monitor_set","input_lock","host_action","shortcut"];
   for(const event of required)if(!sent.some(message=>message.type==="control"&&message.event===event))throw new Error("Missing live viewer control event: "+event);
   console.log("PASS: PWA manifest/service worker, authenticated remote viewer, adaptive quality, monitor switching, host input lock, confirmed power action, five mobile shortcuts and touch-mode toggle.");
