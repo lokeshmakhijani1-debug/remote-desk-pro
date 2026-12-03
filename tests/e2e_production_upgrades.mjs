@@ -63,8 +63,8 @@ try {
     if(url.pathname==="/api/auth/login")return route.fulfill({json:{access_token:jwt({sub:"1",role:"admin",exp:Math.floor(Date.now()/1000)+3600}),user}});
     if(url.pathname==="/api/me")return route.fulfill({json:user});
     if(url.pathname==="/api/devices"&&method==="GET")return route.fulfill({json:[]});
-    if(url.pathname==="/api/devices/connect")return route.fulfill({json:{session_token:jwt({sub:"viewer:1:123456789",role:"admin",exp:Math.floor(Date.now()/1000)+3600}),device_id:"123456789",ice_servers:[{urls:"stun:stun.l.google.com:19302"}]}});
-    if(url.pathname==="/api/devices/refresh-session")return route.fulfill({json:{session_token:jwt({sub:"viewer:1:123456789",role:"admin",exp:Math.floor(Date.now()/1000)+3600}),access_token:jwt({sub:"1",role:"admin",exp:Math.floor(Date.now()/1000)+3600}),device_id:"123456789"}});
+    if(url.pathname==="/api/devices/connect")return route.fulfill({json:{session_token:jwt({sub:"viewer:1:123456789",role:"admin",exp:Math.floor(Date.now()/1000)+30}),device_id:"123456789",ice_servers:[{urls:"stun:stun.l.google.com:19302"}]}});
+    if(url.pathname==="/api/devices/refresh-session"){refreshCount++;return route.fulfill({json:{session_token:jwt({sub:"viewer:1:123456789",role:"admin",exp:Math.floor(Date.now()/1000)+3600}),access_token:jwt({sub:"1",role:"admin",exp:Math.floor(Date.now()/1000)+3600}),device_id:"123456789"}});}
     return route.fulfill({json:[]});
   });
   const page=await context.newPage();
