@@ -97,6 +97,10 @@ try {
   await page.getByRole("button",{name:"Sleep Host",exact:true}).first().click();
   await page.getByRole("button",{name:"Restart Agent",exact:true}).first().click();
   for(const shortcut of ["Ctrl+C","Ctrl+V","Alt+Tab","Win+D","Esc"])await page.getByRole("button",{name:shortcut,exact:true}).first().click();
+  await page.locator(".dock-fab").click();
+  await page.locator(".dock-grid.open").waitFor({state:"visible"});
+  await page.locator(".dock-fab").click();
+  await page.waitForFunction(()=>!document.querySelector(".dock-grid")?.classList.contains("open"),null,{timeout:5000});
   await page.getByLabel("Touch interaction mode").selectOption("direct");
   await page.getByLabel("Touch interaction mode").selectOption("trackpad");
   await page.evaluate(()=>{
