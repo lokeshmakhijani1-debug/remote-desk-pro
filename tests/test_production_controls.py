@@ -23,7 +23,12 @@ def test_adaptive_screen_policy_throttles_static_frames_and_ramps_on_motion():
     for _ in range(20):
         idle = policy.next_interval(changed=False)
     assert idle == 1.0
-    assert policy.next_interval(changed=True) == 0.22
+    resumed = policy.next_interval(changed=True)
+    assert 0.22 < resumed < idle
+    assert policy.next_interval(changed=True) < resumed
+    for _ in range(4):
+        resumed = policy.next_interval(changed=True)
+    assert resumed == 0.22
 
 
 def test_low_data_screen_policy_uses_smaller_capture_and_lower_frame_rate():
@@ -103,4 +108,7 @@ def test_host_input_lock_is_always_released_on_session_cleanup():
     host = (ROOT / "agent" / "host_agent.py").read_text(encoding="utf-8")
     controls = (ROOT / "agent" / "host_controls.py").read_text(encoding="utf-8")
     assert "set_local_input_locked(False)" in host
-    assert "threading.Timer(timeout, watchdog_unlock)" in controls
+    assert "threading.Thread(target=hold_blocked_input" in controls
+    assert "release.wait(timeout)" in controls
+    assert "user32.BlockInput(False)" in controls
+    assert "threading.Timer(timeout, watchdog_unlock)" not in controls
