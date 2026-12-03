@@ -49,7 +49,7 @@ def test_host_audio_offer_answer_negotiation_works_without_sound_hardware():
         offer = await viewer.createOffer()
         await viewer.setLocalDescription(offer)
         websocket = FakeWebSocket()
-        host = AudioSession(websocket)
+        host = AudioSession(websocket, ice_servers=[])
         try:
             await host.accept_offer({"type": "offer", "sdp": viewer.localDescription.sdp})
             assert len(websocket.messages) == 1
