@@ -138,6 +138,8 @@ def perform_power_action(action: str) -> dict[str, Any]:
 
 def perform_shortcut(name: str) -> bool:
     """Dispatch a fixed allowlist of mobile shortcut combinations."""
+    if os.name != "nt":
+        return False
     keys = SHORTCUTS.get(str(name))
     if not keys:
         return False
