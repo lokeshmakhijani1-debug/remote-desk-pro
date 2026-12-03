@@ -20,10 +20,11 @@ class ScreenStreamPolicy:
         return ((1280, 720), 44) if self.quality == "low_data" else ((1600, 900), 62)
 
     def next_interval(self, changed: bool, recent_input: bool = False) -> float:
-        """Ramp quickly on motion and gradually to 1 FPS on a static desktop."""
+        """Ramp toward active cadence on motion and settle at 0.8–1 FPS when idle."""
+        active_target = 0.34 if self.quality == "low_data" else 0.22
+        idle_target = 1.25 if self.quality == "low_data" else 1.0
         if changed or recent_input:
-            self.interval_seconds = 0.34 if self.quality == "low_data" else 0.22
+            self.interval_seconds = max(active_target, self.interval_seconds - 0.16)
         else:
-            idle_target = 1.25 if self.quality == "low_data" else 1.0
             self.interval_seconds = min(idle_target, self.interval_seconds + 0.15)
         return self.interval_seconds
