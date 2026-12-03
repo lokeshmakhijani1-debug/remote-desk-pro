@@ -49,7 +49,7 @@ try {
         if(value.type==="control"&&value.event==="host_action")this.emit({type:"host_action_ack",action:value.action,success:true,detail:"Mock host action accepted"});
         if(value.type==="control"&&value.event==="privacy_screen")this.emit({type:"privacy_screen_ack",enabled:value.enabled,mode:value.mode});
         if(value.type==="transfer_init"){window.__transferMeta=value;this.emit({type:"transfer_resume_req",transfer_id:value.transfer_id,next_offset:window.__transferOffset});}
-        if(value.type==="transfer_chunk"){const decoded=atob(value.data);window.__transferOffset=value.offset+decoded.length;window.__transferChunks++;this.emit({type:"transfer_ack",transfer_id:value.transfer_id,next_offset:window.__transferOffset});}
+        if(value.type==="transfer_chunk"){const decoded=atob(value.data);window.__transferOffset=value.offset+decoded.length;window.__transferChunks++;if(window.__transferChunks===1){this.close(1006,"simulated network loss after durable chunk");return;}this.emit({type:"transfer_ack",transfer_id:value.transfer_id,next_offset:window.__transferOffset});}
         if(value.type==="transfer_complete")this.emit({type:"transfer_complete",transfer_id:value.transfer_id,sha256:window.__transferMeta?.sha256||"",verified:true});
       }
       close(code=1000,reason=""){this.readyState=3;this.dispatchEvent(Object.assign(new Event("close"),{code,reason}));}
@@ -112,13 +112,14 @@ try {
     fire("pointermove",12,180,100);fire("pointerup",12,180,100);fire("pointerup",11,100,100);
   });
   await page.waitForFunction(()=>document.querySelector("canvas")?.style.transform.includes("scale(3)"),null,{timeout:5000});
+  await page.waitForTimeout(1500);
+  if(refreshCount<1)throw new Error("Viewer session did not silently refresh before token expiry");
   await page.locator('.transfer-tools input[type="file"]').setInputFiles(transferPath);
   await page.getByRole("button",{name:"Send selected file"}).click();
   await page.waitForFunction(()=>document.querySelector(".transfer-tools")?.innerText.includes("SHA-256 verified"),null,{timeout:20000});
   const transferState=await page.evaluate(()=>({meta:window.__transferMeta,offset:window.__transferOffset,chunks:window.__transferChunks}));
   const expectedHash=createHash("sha256").update(transferFixture).digest("hex");
   if(transferState.meta?.sha256!==expectedHash||transferState.offset!==transferFixture.length||transferState.chunks<2)throw new Error("Chunked large-file upload did not stream and verify its SHA-256");
-  await page.evaluate(()=>window.__lastSocket.close(1006,"simulated transient network loss"));
   await page.locator(".connection-state").filter({hasText:"Connected (Live)"}).waitFor({timeout:15000});
   await page.waitForFunction(()=>window.__socketCount>=2,null,{timeout:10000});
   const sent=await page.evaluate(()=>window.__remoteCommands);
