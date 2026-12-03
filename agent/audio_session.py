@@ -15,13 +15,15 @@ from typing import Any
 log = logging.getLogger("remote-desk-agent.audio")
 
 try:
-    from aiortc import MediaStreamTrack, RTCPeerConnection, RTCSessionDescription
+    from aiortc import MediaStreamTrack, RTCPeerConnection, RTCSessionDescription, RTCConfiguration, RTCIceServer
     from aiortc.sdp import candidate_from_sdp
     from av import AudioFrame
 except Exception as exc:  # pragma: no cover - exercised on minimal installs
     MediaStreamTrack = object  # type: ignore[assignment,misc]
     RTCPeerConnection = None
     RTCSessionDescription = None
+    RTCConfiguration = None
+    RTCIceServer = None
     candidate_from_sdp = None
     AudioFrame = None
     _AIORTC_IMPORT_ERROR = exc
@@ -121,7 +123,8 @@ class AudioSession:
         if RTCPeerConnection is None:
             raise RuntimeError("WebRTC audio dependencies are unavailable") from _AIORTC_IMPORT_ERROR
         await self.close()
-        self.pc = RTCPeerConnection()
+        servers = [RTCIceServer(urls="stun:stun.l.google.com:19302")] if self.ice_servers is None else self.ice_servers
+        self.pc = RTCPeerConnection(RTCConfiguration(iceServers=servers))
         self.microphone = HostMicrophoneTrack()
         self.microphone.enabled = not self._muted
         self.pc.addTrack(self.microphone)
