@@ -123,6 +123,8 @@ def test_session_refresh_and_reconnect_paths_remain_wired():
     assert "audioReconnectWanted.current=audioReconnectWanted.current||audioCallWantedRef.current" in frontend
     assert "sessionRef.current??s" in frontend
     assert "sessionRef.current=nextSession" in frontend
+    assert "qualityModeRef.current" in frontend
+    assert "selectedMonitorRef.current" in frontend
     assert "navigator.storage.persist()" in frontend
 
 
