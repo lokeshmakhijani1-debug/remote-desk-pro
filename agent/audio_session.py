@@ -14,6 +14,42 @@ from typing import Any
 
 log = logging.getLogger("remote-desk-agent.audio")
 
+DEFAULT_AUDIO_ICE_SERVERS = ("stun:stun.l.google.com:19302",)
+OPUS_MAX_AVERAGE_BITRATE = 28000
+
+
+def build_audio_rtc_configuration(ice_servers=None):
+    """Build aiortc ICE configuration with public STUN fallback."""
+    if RTCConfiguration is None or RTCIceServer is None:
+        raise RuntimeError("aiortc ICE configuration is unavailable") from _AIORTC_IMPORT_ERROR
+    urls = DEFAULT_AUDIO_ICE_SERVERS if ice_servers is None else ice_servers
+    servers = [RTCIceServer(urls=url) if isinstance(url, str) else url for url in urls]
+    return RTCConfiguration(iceServers=servers)
+
+
+def limit_opus_sdp_bitrate(sdp: str, bitrate: int = OPUS_MAX_AVERAGE_BITRATE) -> str:
+    """Advertise a conservative Opus average-bitrate cap in negotiated SDP."""
+    lines = sdp.splitlines()
+    opus_payloads = set()
+    for line in lines:
+        if line.startswith("a=rtpmap:") and " opus/" in line.lower():
+            opus_payloads.add(line.split(":", 1)[1].split()[0])
+    if not opus_payloads:
+        return sdp
+    for payload in opus_payloads:
+        index = next((i for i, line in enumerate(lines) if line.startswith(f"a=fmtp:{payload} ")), None)
+        if index is None:
+            lines.append(f"a=fmtp:{payload} maxaveragebitrate={int(bitrate)};useinbandfec=1;stereo=0")
+            continue
+        params = [part.strip() for part in lines[index].split(" ", 1)[1].split(";") if part.strip()]
+        params = [part for part in params if not part.lower().startswith("maxaveragebitrate=")]
+        params.append(f"maxaveragebitrate={int(bitrate)}")
+        if not any(part.lower().startswith("useinbandfec=") for part in params):
+            params.append("useinbandfec=1")
+        lines[index] = f"a=fmtp:{payload} " + ";".join(params)
+    return "\r\n".join(lines) + ("\r\n" if sdp.endswith(("\n", "\r")) else "")
+
+
 try:
     from aiortc import MediaStreamTrack, RTCPeerConnection, RTCSessionDescription, RTCConfiguration, RTCIceServer
     from aiortc.sdp import candidate_from_sdp
@@ -124,8 +160,7 @@ class AudioSession:
         if RTCPeerConnection is None:
             raise RuntimeError("WebRTC audio dependencies are unavailable") from _AIORTC_IMPORT_ERROR
         await self.close()
-        servers = [RTCIceServer(urls="stun:stun.l.google.com:19302")] if self.ice_servers is None else self.ice_servers
-        self.pc = RTCPeerConnection(RTCConfiguration(iceServers=servers))
+        self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
         self.microphone = HostMicrophoneTrack()
         self.microphone.enabled = not self._muted
         self.pc.addTrack(self.microphone)
@@ -147,7 +182,7 @@ class AudioSession:
         await self.pc.setLocalDescription(answer)
         await self.websocket.send(__import__("json").dumps({
             "type": "audio_call_answer",
-            "sdp": {"type": self.pc.localDescription.type, "sdp": self.pc.localDescription.sdp},
+            "sdp": {"type": self.pc.localDescription.type, "sdp": limit_opus_sdp_bitrate(self.pc.localDescription.sdp)},
         }))
 
     async def add_ice_candidate(self, candidate: dict):
