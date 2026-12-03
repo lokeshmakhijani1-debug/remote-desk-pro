@@ -1,4 +1,4 @@
-import { chromium } from "playwright";
+import { chromium } from "../frontend/node_modules/playwright/index.mjs";
 import { createServer } from "node:http";
 
 const server = createServer((_req, res) => {
