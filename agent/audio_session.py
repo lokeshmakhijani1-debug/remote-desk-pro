@@ -84,7 +84,7 @@ class HostMicrophoneTrack(MediaStreamTrack):
             except queue.Empty:
                 payload = self._silence
         frame = AudioFrame(format="s16", layout="mono", samples=960)
-        frame.planes[0].update(payload[:len(frame.planes[0])])
+        frame.planes[0].update(payload[:frame.planes[0].buffer_size])
         frame.sample_rate = 48000
         frame.pts = self._pts
         frame.time_base = Fraction(1, 48000)
