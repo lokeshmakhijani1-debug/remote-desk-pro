@@ -8,7 +8,8 @@ import threading
 from typing import Any
 
 _LOCK = threading.RLock()
-_LOCK_TIMER: threading.Timer | None = None
+_LOCK_RELEASE: threading.Event | None = None
+_LOCK_THREAD: threading.Thread | None = None
 _INPUT_LOCKED = False
 
 SHORTCUTS = {
@@ -44,41 +45,73 @@ def enumerate_monitors() -> list[dict[str, Any]]:
 
 
 def set_local_input_locked(enabled: bool, timeout_seconds: int = 90) -> bool:
-    """Block physical Windows input with an automatic watchdog unlock."""
-    global _LOCK_TIMER, _INPUT_LOCKED
+    """Block physical Windows input on a dedicated thread with a same-thread watchdog unlock."""
+    global _LOCK_RELEASE, _LOCK_THREAD, _INPUT_LOCKED
     if os.name != "nt":
         return False
-    try:
-        import ctypes
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        with _LOCK:
-            if _LOCK_TIMER is not None:
-                _LOCK_TIMER.cancel()
-                _LOCK_TIMER = None
-            if not enabled:
-                user32.BlockInput(False)
-                _INPUT_LOCKED = False
-                return True
-            timeout = max(15, min(120, int(timeout_seconds)))
-            if not user32.BlockInput(True):
-                return False
-            _INPUT_LOCKED = True
-            def watchdog_unlock() -> None:
-                global _INPUT_LOCKED, _LOCK_TIMER
-                try:
-                    ctypes.WinDLL("user32", use_last_error=True).BlockInput(False)
-                except Exception:
-                    pass
-                with _LOCK:
-                    _INPUT_LOCKED = False
-                    _LOCK_TIMER = None
-            _LOCK_TIMER = threading.Timer(timeout, watchdog_unlock)
-            _LOCK_TIMER.daemon = True
-            _LOCK_TIMER.start()
-            return True
-    except Exception:
-        return False
 
+    if not enabled:
+        with _LOCK:
+            release, worker = _LOCK_RELEASE, _LOCK_THREAD
+        if release is None:
+            return True
+        release.set()
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(timeout=4)
+        return worker is None or not worker.is_alive()
+
+    timeout = max(15, min(120, int(timeout_seconds)))
+    ready = threading.Event()
+    release = threading.Event()
+    result = {"blocked": False}
+
+    with _LOCK:
+        if _INPUT_LOCKED and _LOCK_RELEASE is not None:
+            return True
+
+        def hold_blocked_input() -> None:
+            import ctypes
+            user32 = None
+            try:
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                result["blocked"] = bool(user32.BlockInput(True))
+            except Exception:
+                result["blocked"] = False
+            finally:
+                ready.set()
+            try:
+                if result["blocked"]:
+                    # BlockInput(FALSE) must be called by the same thread that
+                    # successfully called BlockInput(TRUE); do not use Timer.
+                    release.wait(timeout)
+            finally:
+                if result["blocked"] and user32 is not None:
+                    try:
+                        user32.BlockInput(False)
+                    except Exception:
+                        pass
+                with _LOCK:
+                    if _LOCK_RELEASE is release:
+                        _INPUT_LOCKED = False
+                        _LOCK_RELEASE = None
+                        _LOCK_THREAD = None
+
+        worker = threading.Thread(target=hold_blocked_input, name="RDPHostInputWatchdog", daemon=True)
+        _LOCK_RELEASE = release
+        _LOCK_THREAD = worker
+        worker.start()
+
+    if not ready.wait(timeout=3):
+        release.set()
+        return False
+    if not result["blocked"]:
+        release.set()
+        worker.join(timeout=1)
+        return False
+    with _LOCK:
+        if _LOCK_RELEASE is release:
+            _INPUT_LOCKED = True
+    return True
 
 def local_input_is_locked() -> bool:
     with _LOCK:
