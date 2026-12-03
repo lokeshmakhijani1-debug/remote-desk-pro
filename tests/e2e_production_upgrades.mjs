@@ -110,10 +110,13 @@ try {
   await page.waitForFunction(()=>window.__socketCount>=2,{timeout:10000});
   const sent=await page.evaluate(()=>window.__remoteCommands);
   if(!sent.some(message=>message.type==="clipboard_paste"&&message.text==="Viewer clipboard fixture"))throw new Error("Viewer-to-host clipboard synchronization failed");
-  const required=["screen_quality","monitor_set","input_lock","host_action","shortcut"];
+  const required=["screen_quality","monitor_set","input_lock","host_action","shortcut","privacy_screen"];
   for(const event of required)if(!sent.some(message=>message.type==="control"&&message.event===event))throw new Error("Missing live viewer control event: "+event);
-  console.log("PASS: PWA manifest/service worker, authenticated remote viewer, adaptive quality, monitor switching, host input lock, confirmed power action, five mobile shortcuts and touch-mode toggle.");
+  await page.waitForTimeout(1500);
+  if(refreshCount<1)throw new Error("Viewer session did not silently refresh before token expiry");
+  console.log("PASS: PWA install shell, silent token refresh, WebSocket reconnect, clipboard, adaptive quality, monitor switching, privacy curtain, watchdog input lock, confirmed host actions, mobile shortcuts, touch modes and multi-chunk SHA-256-verified file transfer.");
 } finally {
   if(browser)await browser.close();
+  fs.rmSync(transferPath,{force:true});
   await new Promise(resolve=>server.close(resolve));
 }
