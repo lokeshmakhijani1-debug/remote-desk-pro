@@ -118,6 +118,13 @@ try {
   await page.locator(".connection-state").filter({hasText:"Connected (Live)"}).waitFor({timeout:15000});
   await page.waitForFunction(()=>window.__socketCount>=2,null,{timeout:10000});
   const sent=await page.evaluate(()=>window.__remoteCommands);
+  const recovery=await page.evaluate(()=>({
+    auth:window.__remoteCommands.filter(message=>message.type==="auth").map(message=>message.session_token),
+    lowQuality:window.__remoteCommands.filter(message=>message.type==="control"&&message.event==="screen_quality"&&message.quality==="low_data").length,
+    secondaryDisplay:window.__remoteCommands.filter(message=>message.type==="control"&&message.event==="monitor_set"&&message.index===2).length
+  }));
+  if(recovery.auth.length<2||recovery.auth[0]===recovery.auth[recovery.auth.length-1])throw new Error("WebSocket reconnect reused the pre-refresh session token");
+  if(recovery.lowQuality<2||recovery.secondaryDisplay<2)throw new Error("Screen quality or selected monitor was not restored after reconnect");
   if(!sent.some(message=>message.type==="clipboard_paste"&&message.text==="Viewer clipboard fixture"))throw new Error("Viewer-to-host clipboard synchronization failed");
   const required=["screen_quality","monitor_set","input_lock","host_action","shortcut","privacy_screen"];
   for(const event of required)if(!sent.some(message=>message.type==="control"&&message.event===event))throw new Error("Missing live viewer control event: "+event);
