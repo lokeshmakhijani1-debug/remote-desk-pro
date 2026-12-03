@@ -411,9 +411,14 @@ async def stream_screen(ws, running: asyncio.Event, telemetry=None, config=None)
         digest = hashlib.sha256(frame).digest()
         changed = digest != last_digest
         recent_input = time.monotonic() - float(config.get("last_activity", 0)) < 1.25
-        await ws.send(frame)
-        if telemetry is not None:
-            telemetry.frame_sent(len(frame))
+        # Do not retransmit identical JPEG frames on an idle desktop. Capture
+        # still polls at the policy's 1–1.25 FPS idle cadence so local changes
+        # are detected without consuming relay bandwidth on duplicate frames.
+        should_send = last_digest is None or changed or recent_input
+        if should_send:
+            await ws.send(frame)
+            if telemetry is not None:
+                telemetry.frame_sent(len(frame))
         last_digest = digest
         await asyncio.sleep(policy.next_interval(changed, recent_input))
 
