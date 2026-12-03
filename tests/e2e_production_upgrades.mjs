@@ -99,6 +99,15 @@ try {
   for(const shortcut of ["Ctrl+C","Ctrl+V","Alt+Tab","Win+D","Esc"])await page.getByRole("button",{name:shortcut,exact:true}).first().click();
   await page.getByLabel("Touch interaction mode").selectOption("direct");
   await page.getByLabel("Touch interaction mode").selectOption("trackpad");
+  await page.evaluate(()=>{
+    const canvas=document.querySelector("canvas");
+    if(!canvas)throw new Error("Remote canvas is missing");
+    canvas.setPointerCapture=()=>{};
+    const fire=(type,pointerId,x,y)=>canvas.dispatchEvent(new PointerEvent(type,{pointerId,pointerType:"touch",clientX:x,clientY:y,bubbles:true,cancelable:true}));
+    fire("pointerdown",11,100,100);fire("pointerdown",12,120,100);
+    fire("pointermove",12,180,100);fire("pointerup",12,180,100);fire("pointerup",11,100,100);
+  });
+  await page.waitForFunction(()=>document.querySelector("canvas")?.style.transform.includes("scale(3)"),{timeout:5000});
   await page.locator('.transfer-tools input[type="file"]').setInputFiles(transferPath);
   await page.getByRole("button",{name:"Send selected file"}).click();
   await page.waitForFunction(()=>document.querySelector(".transfer-tools")?.innerText.includes("SHA-256 verified"),{timeout:20000});
