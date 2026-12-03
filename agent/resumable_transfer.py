@@ -55,7 +55,7 @@ class EndpointFileReceiver:
                             raise EndpointTransferError("Invalid persisted resume offset")
                         if next_offset == 0:
                             last_offset, last_digest = None, None
-                        elif (last_offset != next_offset - min(chunk_size, next_offset)
+                        elif (last_offset != ((next_offset - 1) // chunk_size) * chunk_size
                               or not isinstance(last_digest, str) or not _SHA.fullmatch(last_digest)):
                             raise EndpointTransferError("Invalid persisted chunk checkpoint")
                         self._next_offset = next_offset
