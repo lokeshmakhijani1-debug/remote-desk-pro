@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
+import os from "node:os";
+import {createHash} from "node:crypto";
 import { chromium } from "../frontend/node_modules/playwright/index.mjs";
 
 const root = path.resolve("dist");
@@ -18,6 +20,11 @@ await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
 const origin = "http://127.0.0.1:" + server.address().port;
 const jwt = payload => "e30." + Buffer.from(JSON.stringify(payload)).toString("base64url") + ".test";
 let browser;
+const transferPath=path.join(os.tmpdir(),"remote-desk-pro-transfer-fixture.bin");
+const transferFixture=Buffer.alloc(2*1024*1024+137);
+for(let i=0;i<transferFixture.length;i++)transferFixture[i]=(i*31+7)&255;
+fs.writeFileSync(transferPath,transferFixture);
+let refreshCount=0;
 try {
   browser = await chromium.launch({headless:true,args:["--no-sandbox","--use-fake-ui-for-media-stream","--use-fake-device-for-media-stream"]});
   const context = await browser.newContext({serviceWorkers:"allow"});
