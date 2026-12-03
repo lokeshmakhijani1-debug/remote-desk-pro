@@ -29,6 +29,15 @@ try:
 except ModuleNotFoundError:
     from agent.audio_session import AudioSession, DEFAULT_AUDIO_ICE_SERVERS
 from logging.handlers import RotatingFileHandler
+try:
+    from screen_stream import ScreenStreamPolicy
+    from host_controls import enumerate_monitors, set_local_input_locked, perform_power_action, perform_shortcut, schedule_agent_restart
+except ModuleNotFoundError:
+    from agent.screen_stream import ScreenStreamPolicy
+    from agent.host_controls import enumerate_monitors, set_local_input_locked, perform_power_action, perform_shortcut, schedule_agent_restart
+
+_ACTIVE_MONITOR_INDEX = 1
+_RESTART_REQUESTED = False
 from io import BytesIO
 try:
     from workflow_engine import WorkflowRecorder, WorkflowReplayEngine
@@ -374,24 +383,39 @@ def choose_save_path(name: str) -> str:
     root.destroy()
     return path
 
-def encode_screen() -> bytes:
+def encode_screen(monitor_index: int = 1, quality: str = "auto") -> bytes:
     import mss
     from PIL import Image
+    policy = ScreenStreamPolicy(quality=quality)
+    thumbnail, jpeg_quality = policy.capture_options()
     with mss.mss() as capture:
-        frame = capture.grab(capture.monitors[1])
+        monitors = capture.monitors
+        selected = max(0, min(int(monitor_index), len(monitors) - 1))
+        frame = capture.grab(monitors[selected])
         image = Image.frombytes("RGB", frame.size, frame.rgb)
-        image.thumbnail((1600, 900))
+        image.thumbnail(thumbnail)
         buffer = BytesIO()
-        image.save(buffer, format="JPEG", quality=65, optimize=True)
+        image.save(buffer, format="JPEG", quality=jpeg_quality, optimize=True)
         return buffer.getvalue()
 
-async def stream_screen(ws, running: asyncio.Event, telemetry=None):
+
+async def stream_screen(ws, running: asyncio.Event, telemetry=None, config=None):
+    import hashlib
+    policy = ScreenStreamPolicy()
+    last_digest = None
     while running.is_set():
-        frame = encode_screen()
+        config = config if config is not None else {}
+        policy.set_quality(config.get("quality", "auto"))
+        policy.monitor_index = int(config.get("monitor_index", 1))
+        frame = encode_screen(policy.monitor_index, policy.quality)
+        digest = hashlib.sha256(frame).digest()
+        changed = digest != last_digest
+        recent_input = time.monotonic() - float(config.get("last_activity", 0)) < 1.25
         await ws.send(frame)
         if telemetry is not None:
             telemetry.frame_sent(len(frame))
-        await asyncio.sleep(0.25)
+        last_digest = digest
+        await asyncio.sleep(policy.next_interval(changed, recent_input))
 
 def _wheel_delta_units(delta: float) -> int:
     """Convert normalized browser wheel deltas into Windows 120-unit notches."""
@@ -445,30 +469,23 @@ def _apply_control_unlocked(message: dict):
     pyautogui.FAILSAFE = False
     event = message.get("event")
     if event == "mouse_move":
-        size = pyautogui.size()
-        global _PRIMARY_CAPTURE_SIZE
-        if _PRIMARY_CAPTURE_SIZE is None or _PRIMARY_CAPTURE_SIZE[:2] != (size.width, size.height):
-            try:
-                import mss
-                with mss.mss() as capture:
-                    primary = capture.monitors[1]
-                    capture_width = int(primary["width"])
-                    capture_height = int(primary["height"])
-            except Exception:
-                capture_width, capture_height = size.width, size.height
-            _PRIMARY_CAPTURE_SIZE = (size.width, size.height, capture_width, capture_height)
-        _, _, capture_width, capture_height = _PRIMARY_CAPTURE_SIZE
         x = float(message.get("x", 0))
         y = float(message.get("y", 0))
         if not math.isfinite(x) or not math.isfinite(y):
             return False
         x = min(1.0, max(0.0, x))
         y = min(1.0, max(0.0, y))
-        capture_x = x * max(1, capture_width - 1)
-        capture_y = y * max(1, capture_height - 1)
-        px = min(size.width - 1, max(0, round(capture_x * size.width / max(1, capture_width))))
-        py = min(size.height - 1, max(0, round(capture_y * size.height / max(1, capture_height))))
-        pyautogui.moveTo(px, py, _pause=False)
+        try:
+            import mss
+            with mss.mss() as capture:
+                monitor = capture.monitors[max(0, min(_ACTIVE_MONITOR_INDEX, len(capture.monitors) - 1))]
+                px = int(monitor["left"] + x * max(1, monitor["width"] - 1))
+                py = int(monitor["top"] + y * max(1, monitor["height"] - 1))
+            pyautogui.moveTo(px, py, _pause=False)
+        except Exception:
+            size = pyautogui.size()
+            pyautogui.moveTo(min(size.width - 1, round(x * (size.width - 1))),
+                             min(size.height - 1, round(y * (size.height - 1))), _pause=False)
     elif event in ("mouse_down", "mouse_up"):
         _focus_target_at_cursor()
         button = {0: "left", 1: "middle", 2: "right"}.get(message.get("button"), "left")
@@ -605,6 +622,7 @@ async def run_once(args, stop_event=None):
             _OUTGOING_TRANSFER_STATE.unlink(missing_ok=True)
             log.warning("Discarded invalid outgoing transfer checkpoint", exc_info=True)
         streaming = asyncio.Event()
+        stream_config = {"quality": "auto", "monitor_index": 1, "last_activity": time.monotonic()}
         viewer_id = "unknown"
         audio_session = None
         recorder = None
@@ -781,7 +799,7 @@ async def run_once(args, stop_event=None):
                     if await approve_viewer_request(args.device_id, args.dynamic_password):
                         streaming.set()
                         await ws.send(json.dumps({"type":"host_approved","recording":False}))
-                        stream_task = asyncio.create_task(stream_screen(ws, streaming, telemetry))
+                        stream_task = asyncio.create_task(stream_screen(ws, streaming, telemetry, stream_config))
                         clipboard_task = asyncio.create_task(clipboard_watch(ws, streaming))
                         for state in outgoing_transfers.values():
                             await ws.send(json.dumps({"type":"transfer_init","transfer_id":state["transfer_id"],"name":state["name"],"total_size":state["total_size"],"sha256":state["sha256"],"chunk_size":state["chunk_size"],"compression":"none"}))
@@ -1032,7 +1050,44 @@ async def run_once(args, stop_event=None):
                             log.warning("File transfer size mismatch; incomplete file retained.")
                 elif message.get("type") == "control" and streaming.is_set():
                     try:
-                        if message.get("event") == "workflow_replay":
+                        global _ACTIVE_MONITOR_INDEX, _RESTART_REQUESTED
+                        event_name = message.get("event")
+                        if event_name in {"screen_quality", "monitor_list", "monitor_set", "input_lock", "host_action", "shortcut"}:
+                            stream_config["last_activity"] = time.monotonic()
+                            if event_name == "screen_quality":
+                                accepted = message.get("quality") in {"auto", "low_data"}
+                                if accepted:
+                                    stream_config["quality"] = message["quality"]
+                                await ws.send(json.dumps({"type":"screen_quality_ack","quality":stream_config["quality"],"success":accepted}))
+                            elif event_name == "monitor_list":
+                                await ws.send(json.dumps({"type":"monitor_list","monitors":enumerate_monitors()}))
+                            elif event_name == "monitor_set":
+                                available = enumerate_monitors()
+                                index = message.get("index")
+                                valid = type(index) is int and any(item["index"] == index for item in available)
+                                if valid:
+                                    stream_config["monitor_index"] = index
+                                    _ACTIVE_MONITOR_INDEX = index
+                                await ws.send(json.dumps({"type":"monitor_set_ack","index":stream_config["monitor_index"],"success":valid}))
+                            elif event_name == "input_lock":
+                                locked = await asyncio.to_thread(set_local_input_locked, bool(message.get("enabled")), int(message.get("timeout_seconds", 90)))
+                                await ws.send(json.dumps({"type":"input_lock_ack","enabled":bool(message.get("enabled")) and locked,"success":locked}))
+                            elif event_name == "shortcut":
+                                success = await asyncio.to_thread(perform_shortcut, str(message.get("name", "")))
+                                await ws.send(json.dumps({"type":"host_action_ack","action":"shortcut","success":success,"detail":"Shortcut dispatched" if success else "Shortcut unavailable"}))
+                            elif event_name == "host_action":
+                                action = str(message.get("action", ""))
+                                if action == "restart":
+                                    success = schedule_agent_restart()
+                                    _RESTART_REQUESTED = success
+                                    await ws.send(json.dumps({"type":"host_action_ack","action":action,"success":success,"detail":"Agent restart scheduled" if success else "Agent restart is only supported on Windows"}))
+                                    if success:
+                                        await ws.close(code=4001, reason="Agent restarting")
+                                        break
+                                else:
+                                    result = await asyncio.to_thread(perform_power_action, action)
+                                    await ws.send(json.dumps({"type":"host_action_ack","action":action,**result}))
+                        elif event_name == "workflow_replay":
                             if workflow_replay_task is not None and not workflow_replay_task.done():
                                 await ws.send(json.dumps({"type":"workflow_replay_status","detail":"A host workflow replay is already running."}))
                             else:
@@ -1090,6 +1145,7 @@ async def run_once(args, stop_event=None):
                         if message.get("event") == "privacy_screen":
                             await ws.send(json.dumps({"type":"privacy_screen_ack","enabled":False,"mode":"banner","detail":"Maintenance banner could not be applied"}))
         finally:
+            set_local_input_locked(False)
             if audio_session is not None:
                 try:
                     await audio_session.close()
@@ -1145,10 +1201,14 @@ async def run(args, stop_event=None):
             await run_once(args, stop_event)
             if stop_event is not None and stop_event.is_set():
                 break
+            if _RESTART_REQUESTED:
+                break
             set_status("Relay disconnected. Reconnecting...")
         except RuntimeError:
             raise
         except Exception as exc:
+            if _RESTART_REQUESTED:
+                break
             log.warning("Relay/network interruption (%s); reconnecting in %ss.", exc, retry_delay)
             set_status("Server waking up / unreachable — retrying...")
         retry_delay = calculate_backoff(attempt)
@@ -1161,7 +1221,8 @@ async def run(args, stop_event=None):
             log.info("Reconnect delay elapsed; retrying relay.")
         elif stop_event.wait(retry_delay):
             break
-    set_status("Disconnected by host")
+    if not _RESTART_REQUESTED:
+        set_status("Disconnected by host")
 
 def main():
     parser = argparse.ArgumentParser(description="Remote Desk Pro visible-consent host agent")

@@ -110,6 +110,10 @@ class ConnectIn(BaseModel):
     device_id: str = Field(pattern=r"^\d{9}$")
     password: str = Field(pattern=r"^\d{4,8}$")
 
+class RefreshSessionIn(BaseModel):
+    device_id: str = Field(pattern=r"^\d{9}$")
+    session_token: str = Field(min_length=32, max_length=4096)
+
 class WorkflowPublishIn(BaseModel):
     workflow: dict[str, Any]
 
@@ -286,6 +290,22 @@ def connect(data: ConnectIn, request: Request, authorization: str | None = Heade
     if settings.turn_url:
         ice_servers.append({"urls":settings.turn_url,"username":settings.turn_username,"credential":settings.turn_credential})
     return {"session_token":token,"device_id":device.device_id,"ice_servers":ice_servers}
+
+@app.post("/api/devices/refresh-session")
+def refresh_device_session(data: RefreshSessionIn, authorization: str | None = Header(default=None), db: Session = Depends(db_session)):
+    """Rotate an existing viewer token without prompting for the device password again."""
+    user = current_user(authorization, db)
+    device = db.scalar(select(Device).where(Device.device_id == data.device_id))
+    if not device:
+        raise HTTPException(404, "Device not found")
+    try:
+        previous = read_token(data.session_token)
+    except Exception:
+        raise HTTPException(401, "Viewer session expired; reconnect with the device password")
+    if previous.get("sub") != f"viewer:{user.id}:{device.device_id}" or previous.get("role") != user.role:
+        raise HTTPException(403, "Viewer session does not belong to this account and device")
+    token = issue_token(f"viewer:{user.id}:{device.device_id}", user.role, settings.session_ttl_seconds)
+    return {"session_token": token, "device_id": device.device_id}
 
 @app.get("/api/admin/audit")
 def audit_logs(authorization: str | None = Header(default=None), db: Session = Depends(db_session)):
@@ -664,6 +684,21 @@ def validate_text_event(event: dict) -> bool:
 
 def validate_control(event: dict) -> bool:
     kind = event.get("event")
+    if kind == "screen_quality":
+        return set(event) == {"type", "event", "quality"} and event.get("quality") in {"auto", "low_data"}
+    if kind == "monitor_list":
+        return set(event) == {"type", "event"}
+    if kind == "monitor_set":
+        return set(event) == {"type", "event", "index"} and type(event.get("index")) is int and 0 <= event["index"] <= 16
+    if kind == "input_lock":
+        timeout = event.get("timeout_seconds", 90)
+        return (set(event).issubset({"type", "event", "enabled", "timeout_seconds"})
+                and type(event.get("enabled")) is bool and type(timeout) is int and 15 <= timeout <= 120)
+    if kind == "host_action":
+        return set(event) == {"type", "event", "action"} and event.get("action") in {"lock", "sleep", "restart"}
+    if kind == "shortcut":
+        return set(event) == {"type", "event", "name"} and event.get("name") in {"copy", "paste", "alt_tab", "show_desktop", "escape"}
+
     if kind == "privacy_screen":
         return event.get("enabled") in (True, False) and event.get("mode") in ("black", "banner")
     if kind == "mouse_move":
@@ -825,7 +860,7 @@ async def host_socket(ws: WebSocket, device_id: str):
             elif kind == "host_denied":
                 hub.approved.discard(device_id)
                 await hub.relay(device_id, ws, raw)
-            elif kind in ("clipboard_ack", "privacy_screen_ack", "recording_status", "recording_list_result", "recording_deleted", "recording_chunk_result", "recording_error") and hub.is_approved(device_id):
+            elif kind in ("clipboard_ack", "privacy_screen_ack", "recording_status", "recording_list_result", "recording_deleted", "recording_chunk_result", "recording_error", "screen_quality_ack", "monitor_list", "monitor_set_ack", "input_lock_ack", "host_action_ack") and hub.is_approved(device_id):
                 await hub.relay(device_id, ws, raw)
             elif kind in ("workflow_export_start", "workflow_export_chunk", "workflow_export_end", "workflow_convert_error") and hub.is_approved(device_id):
                 if validate_workflow_export(event):
