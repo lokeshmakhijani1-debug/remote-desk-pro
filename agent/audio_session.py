@@ -1,0 +1,238 @@
+"""Best-effort host audio bridge for WebRTC voice calls.
+
+Audio is deliberately isolated from the screen-sharing task. Missing devices,
+driver failures, and playback errors degrade to silence/discard rather than
+raising into the host relay loop.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import queue
+from fractions import Fraction
+from typing import Any
+
+log = logging.getLogger("remote-desk-agent.audio")
+
+try:
+    from aiortc import MediaStreamTrack, RTCPeerConnection, RTCSessionDescription
+    from aiortc.sdp import candidate_from_sdp
+    from av import AudioFrame
+except Exception as exc:  # pragma: no cover - exercised on minimal installs
+    MediaStreamTrack = object  # type: ignore[assignment,misc]
+    RTCPeerConnection = None
+    RTCSessionDescription = None
+    candidate_from_sdp = None
+    AudioFrame = None
+    _AIORTC_IMPORT_ERROR = exc
+else:
+    _AIORTC_IMPORT_ERROR = None
+
+
+class HostMicrophoneTrack(MediaStreamTrack):
+    """48 kHz mono microphone track; emits silence when no device is available."""
+
+    kind = "audio"
+
+    def __init__(self, sounddevice_module: Any = None):
+        if MediaStreamTrack is not object:
+            super().__init__()
+        self.enabled = True
+        self._sounddevice = sounddevice_module
+        self._frames: queue.Queue[bytes] = queue.Queue(maxsize=12)
+        self._stream = None
+        self._pts = 0
+        self._closed = False
+        self._silence = b"\x00\x00" * 960
+        try:
+            if self._sounddevice is None:
+                import sounddevice as sd
+                self._sounddevice = sd
+            self._stream = self._sounddevice.RawInputStream(
+                samplerate=48000, channels=1, dtype="int16", blocksize=960,
+                callback=self._capture_callback,
+            )
+            self._stream.start()
+            log.info("Host microphone capture started.")
+        except Exception as exc:
+            self._stream = None
+            log.warning("Host microphone unavailable; sending silence: %s", exc)
+
+    def _capture_callback(self, indata, frames, timing, status):
+        if status:
+            log.debug("Microphone callback status: %s", status)
+        try:
+            self._frames.put_nowait(bytes(indata))
+        except queue.Full:
+            try:
+                self._frames.get_nowait()
+                self._frames.put_nowait(bytes(indata))
+            except (queue.Empty, queue.Full):
+                pass
+
+    async def recv(self):
+        if AudioFrame is None:
+            raise RuntimeError("PyAV is required for WebRTC audio")
+        if not self.enabled or self._stream is None or self._closed:
+            payload = self._silence
+            await asyncio.sleep(0.02)
+        else:
+            try:
+                payload = await asyncio.to_thread(self._frames.get, True, 0.04)
+            except queue.Empty:
+                payload = self._silence
+        frame = AudioFrame(format="s16", layout="mono", samples=960)
+        frame.planes[0].update(payload[:len(frame.planes[0])])
+        frame.sample_rate = 48000
+        frame.pts = self._pts
+        frame.time_base = Fraction(1, 48000)
+        self._pts += 960
+        return frame
+
+    def stop(self):
+        self._closed = True
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                log.debug("Microphone stream shutdown failed", exc_info=True)
+        try:
+            super().stop()
+        except Exception:
+            pass
+
+
+class AudioSession:
+    """One approved viewer/host voice session."""
+
+    def __init__(self, websocket):
+        self.websocket = websocket
+        self.pc = None
+        self.microphone = None
+        self._pending_candidates = []
+        self._playback_tasks = set()
+        self._output = None
+        self._sounddevice = None
+        self._muted = False
+
+    async def accept_offer(self, sdp: dict):
+        if RTCPeerConnection is None:
+            raise RuntimeError("WebRTC audio dependencies are unavailable") from _AIORTC_IMPORT_ERROR
+        await self.close()
+        self.pc = RTCPeerConnection()
+        self.microphone = HostMicrophoneTrack()
+        self.microphone.enabled = not self._muted
+        self.pc.addTrack(self.microphone)
+
+        @self.pc.on("track")
+        def on_track(track):
+            if track.kind == "audio":
+                task = asyncio.create_task(self._play_remote_audio(track))
+                self._playback_tasks.add(task)
+                task.add_done_callback(self._playback_tasks.discard)
+
+        await self.pc.setRemoteDescription(
+            RTCSessionDescription(sdp=str(sdp.get("sdp", "")), type="offer")
+        )
+        for candidate in self._pending_candidates:
+            await self._apply_candidate(candidate)
+        self._pending_candidates.clear()
+        answer = await self.pc.createAnswer()
+        await self.pc.setLocalDescription(answer)
+        await self.websocket.send(__import__("json").dumps({
+            "type": "audio_call_answer",
+            "sdp": {"type": self.pc.localDescription.type, "sdp": self.pc.localDescription.sdp},
+        }))
+
+    async def add_ice_candidate(self, candidate: dict):
+        if not candidate or not candidate.get("candidate"):
+            return
+        if self.pc is None or self.pc.remoteDescription is None:
+            self._pending_candidates.append(candidate)
+            return
+        await self._apply_candidate(candidate)
+
+    async def _apply_candidate(self, value: dict):
+        raw = str(value.get("candidate", ""))
+        if raw.startswith("candidate:"):
+            raw = raw[len("candidate:"):]
+        candidate = candidate_from_sdp(raw)
+        candidate.sdpMid = value.get("sdpMid")
+        candidate.sdpMLineIndex = value.get("sdpMLineIndex")
+        await self.pc.addIceCandidate(candidate)
+
+    def set_muted(self, muted: bool):
+        self._muted = bool(muted)
+        if self.microphone is not None:
+            self.microphone.enabled = not self._muted
+
+    async def _play_remote_audio(self, track):
+        try:
+            import sounddevice as sd
+            self._sounddevice = sd
+        except Exception as exc:
+            log.warning("Host playback unavailable; remote audio will be discarded: %s", exc)
+            self._sounddevice = None
+        while True:
+            try:
+                frame = await track.recv()
+                if self._sounddevice is None:
+                    continue
+                try:
+                    import numpy as np
+                    samples = frame.to_ndarray()
+                    if samples.ndim == 2:
+                        samples = samples.T
+                    if samples.dtype != np.int16:
+                        samples = np.clip(samples, -1.0, 1.0)
+                        samples = (samples * 32767).astype(np.int16)
+                    await asyncio.to_thread(self._write_output, samples, frame.sample_rate)
+                except Exception as exc:
+                    log.warning("Host audio playback frame dropped: %s", exc)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.info("Remote audio track ended: %s", exc)
+                break
+
+    def _write_output(self, samples, sample_rate):
+        try:
+            channels = int(samples.shape[1]) if getattr(samples, "ndim", 1) > 1 else 1
+            if self._output is None:
+                self._output = self._sounddevice.OutputStream(
+                    samplerate=int(sample_rate), channels=channels, dtype="int16"
+                )
+                self._output.start()
+            self._output.write(samples)
+        except Exception as exc:
+            log.warning("Host audio output device failed; dropping audio: %s", exc)
+            self._close_output()
+
+    def _close_output(self):
+        output, self._output = self._output, None
+        if output is not None:
+            try:
+                output.stop()
+                output.close()
+            except Exception:
+                pass
+
+    async def close(self):
+        for task in tuple(self._playback_tasks):
+            task.cancel()
+        if self._playback_tasks:
+            await asyncio.gather(*self._playback_tasks, return_exceptions=True)
+        self._playback_tasks.clear()
+        if self.microphone is not None:
+            self.microphone.stop()
+            self.microphone = None
+        if self.pc is not None:
+            try:
+                await self.pc.close()
+            except Exception:
+                log.debug("WebRTC peer close failed", exc_info=True)
+            self.pc = None
+        self._close_output()
+        self._pending_candidates.clear()
