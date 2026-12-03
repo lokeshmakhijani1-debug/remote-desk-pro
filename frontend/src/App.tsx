@@ -48,7 +48,16 @@ export default function App(){
    localAudioRef.current=stream;
    const pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
    pcRef.current=pc;
-   stream.getTracks().forEach(track=>pc.addTrack(track,stream));
+   for(const track of stream.getTracks()){
+    const sender=pc.addTrack(track,stream);
+    if(track.kind==="audio"&&typeof sender.getParameters==="function"&&typeof sender.setParameters==="function"){
+     const parameters=sender.getParameters();
+     if(parameters.encodings?.length){
+      parameters.encodings[0].maxBitrate=28000;
+      await sender.setParameters(parameters);
+     }
+    }
+   }
    pc.ontrack=event=>{
     if(!remoteAudioElRef.current){
      const element=document.createElement("audio");
