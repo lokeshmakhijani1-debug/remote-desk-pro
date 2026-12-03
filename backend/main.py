@@ -861,7 +861,9 @@ async def host_socket(ws: WebSocket, device_id: str):
             elif kind == "host_denied":
                 hub.approved.discard(device_id)
                 await hub.relay(device_id, ws, raw)
-            elif kind in ("clipboard_ack", "privacy_screen_ack", "recording_status", "recording_list_result", "recording_deleted", "recording_chunk_result", "recording_error", "screen_quality_ack", "monitor_list", "monitor_set_ack", "input_lock_ack", "host_action_ack") and hub.is_approved(device_id):
+            elif kind in ("clipboard_ack", "privacy_screen_ack", "recording_status", "recording_list_result", "recording_deleted", "recording_chunk_result", "recording_error") and hub.is_approved(device_id):
+                await hub.relay(device_id, ws, raw)
+            elif kind in ("screen_quality_ack", "monitor_list", "monitor_set_ack", "input_lock_ack", "host_action_ack") and hub.is_approved(device_id):
                 await hub.relay(device_id, ws, raw)
             elif kind in ("workflow_export_start", "workflow_export_chunk", "workflow_export_end", "workflow_convert_error") and hub.is_approved(device_id):
                 if validate_workflow_export(event):

@@ -475,17 +475,37 @@ def _apply_control_unlocked(message: dict):
             return False
         x = min(1.0, max(0.0, x))
         y = min(1.0, max(0.0, y))
-        try:
-            import mss
-            with mss.mss() as capture:
-                monitor = capture.monitors[max(0, min(_ACTIVE_MONITOR_INDEX, len(capture.monitors) - 1))]
-                px = int(monitor["left"] + x * max(1, monitor["width"] - 1))
-                py = int(monitor["top"] + y * max(1, monitor["height"] - 1))
-            pyautogui.moveTo(px, py, _pause=False)
-        except Exception:
+        if _ACTIVE_MONITOR_INDEX == 1:
             size = pyautogui.size()
-            pyautogui.moveTo(min(size.width - 1, round(x * (size.width - 1))),
-                             min(size.height - 1, round(y * (size.height - 1))), _pause=False)
+            global _PRIMARY_CAPTURE_SIZE
+            if _PRIMARY_CAPTURE_SIZE is None or _PRIMARY_CAPTURE_SIZE[:2] != (size.width, size.height):
+                try:
+                    import mss
+                    with mss.MSS() as capture:
+                        primary = capture.monitors[1]
+                        capture_width = int(primary["width"])
+                        capture_height = int(primary["height"])
+                except Exception:
+                    capture_width, capture_height = size.width, size.height
+                _PRIMARY_CAPTURE_SIZE = (size.width, size.height, capture_width, capture_height)
+            _, _, capture_width, capture_height = _PRIMARY_CAPTURE_SIZE
+            capture_x = x * max(1, capture_width - 1)
+            capture_y = y * max(1, capture_height - 1)
+            px = min(size.width - 1, max(0, round(capture_x * size.width / max(1, capture_width))))
+            py = min(size.height - 1, max(0, round(capture_y * size.height / max(1, capture_height))))
+            pyautogui.moveTo(px, py, _pause=False)
+        else:
+            try:
+                import mss
+                with mss.MSS() as capture:
+                    monitor = capture.monitors[max(0, min(_ACTIVE_MONITOR_INDEX, len(capture.monitors) - 1))]
+                    px = int(monitor["left"] + x * max(1, monitor["width"] - 1))
+                    py = int(monitor["top"] + y * max(1, monitor["height"] - 1))
+                pyautogui.moveTo(px, py, _pause=False)
+            except Exception:
+                size = pyautogui.size()
+                pyautogui.moveTo(min(size.width - 1, round(x * (size.width - 1))),
+                                 min(size.height - 1, round(y * (size.height - 1))), _pause=False)
     elif event in ("mouse_down", "mouse_up"):
         _focus_target_at_cursor()
         button = {0: "left", 1: "middle", 2: "right"}.get(message.get("button"), "left")
