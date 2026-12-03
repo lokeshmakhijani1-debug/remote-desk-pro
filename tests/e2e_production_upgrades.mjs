@@ -99,6 +99,15 @@ try {
   for(const shortcut of ["Ctrl+C","Ctrl+V","Alt+Tab","Win+D","Esc"])await page.getByRole("button",{name:shortcut,exact:true}).first().click();
   await page.getByLabel("Touch interaction mode").selectOption("direct");
   await page.getByLabel("Touch interaction mode").selectOption("trackpad");
+  await page.locator('.transfer-tools input[type="file"]').setInputFiles(transferPath);
+  await page.getByRole("button",{name:"Send selected file"}).click();
+  await page.waitForFunction(()=>document.querySelector(".transfer-tools")?.innerText.includes("SHA-256 verified"),{timeout:20000});
+  const transferState=await page.evaluate(()=>({meta:window.__transferMeta,offset:window.__transferOffset,chunks:window.__transferChunks}));
+  const expectedHash=createHash("sha256").update(transferFixture).digest("hex");
+  if(transferState.meta?.sha256!==expectedHash||transferState.offset!==transferFixture.length||transferState.chunks<2)throw new Error("Chunked large-file upload did not stream and verify its SHA-256");
+  await page.evaluate(()=>window.__lastSocket.close(1006,"simulated transient network loss"));
+  await page.locator(".connection-state").filter({hasText:"Connected (Live)"}).waitFor({timeout:15000});
+  await page.waitForFunction(()=>window.__socketCount>=2,{timeout:10000});
   const sent=await page.evaluate(()=>window.__remoteCommands);
   if(!sent.some(message=>message.type==="clipboard_paste"&&message.text==="Viewer clipboard fixture"))throw new Error("Viewer-to-host clipboard synchronization failed");
   const required=["screen_quality","monitor_set","input_lock","host_action","shortcut"];
