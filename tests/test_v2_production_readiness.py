@@ -1,5 +1,6 @@
 """Production-readiness contracts for adaptive streaming and host OS controls."""
 import base64
+import ctypes
 import json
 import sys
 from pathlib import Path
@@ -72,6 +73,25 @@ def test_windows_only_hooks_fail_closed_on_linux(monkeypatch):
     assert host_controls.perform_power_action("lock")["success"] is False
     assert host_controls.perform_power_action("sleep")["success"] is False
     assert host_controls.schedule_agent_restart() is False
+    assert host_controls.local_input_is_locked() is False
+
+
+
+def test_windows_input_lock_watchdog_unblocks_on_the_owning_thread(monkeypatch):
+    calls = []
+
+    class FakeUser32:
+        def BlockInput(self, enabled):
+            calls.append(bool(enabled))
+            return 1
+
+    monkeypatch.setattr(host_controls.os, "name", "nt")
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: FakeUser32(), raising=False)
+    assert host_controls.set_local_input_locked(True, timeout_seconds=15) is True
+    assert host_controls.local_input_is_locked() is True
+    assert calls == [True]
+    assert host_controls.set_local_input_locked(False) is True
+    assert calls == [True, False]
     assert host_controls.local_input_is_locked() is False
 
 
