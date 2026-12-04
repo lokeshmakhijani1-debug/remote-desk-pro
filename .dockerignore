@@ -1,0 +1,54 @@
+# Keep the Railway Docker context limited to the backend and frontend source.
+.git
+.github
+.vscode
+.idea
+
+# Windows host agent and its platform-specific dependency/build trees.
+agent
+launcher.py
+start_new_rdp.bat
+*.spec
+
+# Development, test, docs and deployment-only assets.
+tests
+docs
+scripts
+supabase
+audit_*.py
+audit_*_report.json
+requirements-dev.txt
+README.md
+DEPLOYMENT.md
+PROJECT_MANIFEST.md
+PROJECT_STATE.md
+test_instructions.json
+zap-baseline.conf
+.gitleaks.toml
+
+# Local databases, WAL/SHM sidecars, secrets and runtime state.
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+.env
+.env.*
+!.env.example
+*.log
+*.tmp
+*.bak
+*.old
+
+# Python and frontend caches/build outputs.
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.venv
+**/venv
+**/node_modules
+**/dist
+**/build
+.venv*
+build
+dist
+New Remote Desk Pro
