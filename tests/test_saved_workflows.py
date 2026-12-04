@@ -1,11 +1,12 @@
 import pytest
+from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend import main
-from backend.database import Base, User, SavedWorkflow, CommunityWorkflow
+from backend.database import Base, User, SavedWorkflow, CommunityWorkflow, Device
 from backend.security import hash_secret, issue_token
 
 
@@ -85,3 +86,41 @@ def test_saved_workflow_rejects_printable_keyboard_actions(workflow_client):
     response = client.post("/api/workflows", headers={"Authorization": "Bearer " + owner},
                            json={"workflow": bad})
     assert response.status_code == 422
+
+
+
+def test_saved_workflow_run_dispatches_only_to_owner_approved_host(workflow_client, monkeypatch):
+    client, owner, other, Session, owner_id = workflow_client
+    created = client.post("/api/workflows", headers={"Authorization": "Bearer " + owner},
+                          json={"workflow": workflow()})
+    workflow_id = created.json()["id"]
+    device_id = "ABC123456"
+    with Session() as db:
+        db.add(Device(device_id=device_id, owner_id=owner_id, name="Test host",
+                      secret_hash=hash_secret("device-secret-placeholder"),
+                      password_hash=hash_secret("dynamic-password"),
+                      password_expires_at=datetime.now(timezone.utc)))
+        db.commit()
+
+    class FakeHost:
+        def __init__(self): self.messages = []
+        async def send_json(self, payload): self.messages.append(payload)
+
+    fake_host = FakeHost()
+    monkeypatch.setitem(main.hub.hosts, device_id, fake_host)
+    main.hub.approved.add(device_id)
+    try:
+        denied = client.post(f"/api/workflows/{workflow_id}/run",
+                             headers={"Authorization": "Bearer " + other},
+                             json={"device_id": device_id})
+        assert denied.status_code == 404
+        response = client.post(f"/api/workflows/{workflow_id}/run",
+                               headers={"Authorization": "Bearer " + owner},
+                               json={"device_id": device_id})
+        assert response.status_code == 200
+        assert fake_host.messages[0]["type"] == "workflow_run"
+        assert fake_host.messages[0]["workflow_id"] == workflow_id
+        assert fake_host.messages[0]["workflow"]["schema_version"] == 1
+    finally:
+        main.hub.approved.discard(device_id)
+        main.hub.hosts.pop(device_id, None)
