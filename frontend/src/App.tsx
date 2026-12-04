@@ -139,7 +139,10 @@ export default function App(){
     if(m.type==="host_approved"){setStatus("Connected (Live)");setRecordingActive(Boolean(m.recording));setRecordingReason(m.recording_reason==="privacy"?"privacy":null);setToast("Remote session connected.");ws.send(JSON.stringify({type:"control",event:"monitor_list"}));ws.send(JSON.stringify({type:"control",event:"screen_quality",quality:qualityModeRef.current}));if(selectedMonitorRef.current!==1)ws.send(JSON.stringify({type:"control",event:"monitor_set",index:selectedMonitorRef.current}));if(autoPrivacy)ws.send(JSON.stringify({type:"control",event:"privacy_screen",enabled:true,mode:"black"}));if(activeTransfer.current)ws.send(JSON.stringify({type:"transfer_init",transfer_id:activeTransfer.current.transfer_id,name:activeTransfer.current.name,total_size:activeTransfer.current.total_size,sha256:activeTransfer.current.sha256,chunk_size:activeTransfer.current.chunk_size,compression:activeTransfer.current.compression}));if(audioReconnectWanted.current){audioReconnectWanted.current=false;window.setTimeout(()=>void startAudioCall(),350);}}
     if(m.type==="audio_call_offer"&&m.initiator==="host"&&m.sdp&&typeof m.sdp==="object"){
      try{
-      stopAudioCall();
+      // A host offer starts a new peer without sending a hangup back to its caller.
+      localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
+      pcRef.current?.close();pcRef.current=null;pendingAudioIceRef.current=[];
+      if(remoteAudioElRef.current){remoteAudioElRef.current.srcObject=null;remoteAudioElRef.current.remove();remoteAudioElRef.current=null;}
       const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
       localAudioRef.current=stream;audioCallWantedRef.current=true;
       const configuredIceServers=sessionRef.current?.ice_servers?.filter(server=>server&&typeof server.urls==="string"&&server.urls.trim())||[];
@@ -180,6 +183,7 @@ export default function App(){
      }
     }
     if(m.type==="audio_call_error"){setToast(String(m.detail||"Host audio unavailable; screen sharing is unaffected."));}
+    if(m.type==="audio_call_rejected"){setToast(String(m.detail||"The Windows host declined the audio call."));}
     if(m.type==="audio_call_hangup"){
      audioCallWantedRef.current=false;audioReconnectWanted.current=false;
      localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
@@ -267,11 +271,12 @@ export default function App(){
          }catch{recordingDownloadRef.current=null;setToast("Recording download response was invalid.");}
        }
      }if(m.type==="workflow_replay_status"){setToast(String(m.detail||"Workflow replay finished"));}
-     if(m.type==="workflow_convert_error"){workflowExportRef.current=null;setToast(String(m.detail||"Recording conversion failed"));}
+     if(m.type==="workflow_convert_error"){workflowExportRef.current=null;setConvertingRecording(null);setToast(String(m.detail||"Recording conversion failed"));}
      if(m.type==="workflow_export_start"){
       const size=Number(m.total_bytes)||0;
       workflowExportRef.current=size>0&&size<=2000000?{export_id:String(m.export_id),filename:String(m.filename||"recording-workflow.json"),total_bytes:size,chunks:[]}:null;
-      if(!workflowExportRef.current)setToast("Converted workflow exceeds the 2 MB upload limit.");
+      if(!workflowExportRef.current){setConvertingRecording(null);setToast("Converted workflow exceeds the 2 MB upload limit.");}
+      else setToast("Conversion complete. Saving workflow to your library…");
      }
      if(m.type==="workflow_export_chunk"&&workflowExportRef.current?.export_id===String(m.export_id||"")){
       const pending=workflowExportRef.current;
