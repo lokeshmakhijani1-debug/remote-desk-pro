@@ -8,7 +8,7 @@ from agent.audio_session import AudioSession, HostMicrophoneTrack
 
 def test_microphone_falls_back_to_silence_without_an_audio_device(monkeypatch):
     class MissingDevice:
-        def RawInputStream(self, **_kwargs):
+        def InputStream(self, **_kwargs):
             raise OSError("no physical audio device")
 
     monkeypatch.setitem(sys.modules, "sounddevice", MissingDevice())
@@ -20,6 +20,49 @@ def test_microphone_falls_back_to_silence_without_an_audio_device(monkeypatch):
     assert frame.samples == 960
     assert bytes(frame.planes[0]) == b"\x00" * frame.planes[0].buffer_size
     track.stop()
+
+
+def test_microphone_selects_the_expected_windows_input_device():
+    class FakeStream:
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+    class FakeSoundDevice:
+        def __init__(self): self.kwargs = None
+        def InputStream(self, **kwargs):
+            self.kwargs = kwargs
+            return FakeStream()
+    fake = FakeSoundDevice()
+    track = HostMicrophoneTrack(sounddevice_module=fake)
+    assert fake.kwargs["device"] == 1
+    assert fake.kwargs["samplerate"] == 48000
+    assert fake.kwargs["channels"] == 1
+    track.stop()
+
+
+def test_host_playback_selects_windows_speaker_device_and_stereo_48khz():
+    import numpy as np
+    class FakeOutput:
+        def __init__(self, **kwargs): self.kwargs = kwargs; self.written = None
+        def start(self): pass
+        def write(self, samples): self.written = samples
+        def stop(self): pass
+        def close(self): pass
+    class FakeSoundDevice:
+        def __init__(self): self.output = None
+        def OutputStream(self, **kwargs):
+            self.output = FakeOutput(**kwargs)
+            return self.output
+    fake = FakeSoundDevice()
+    session = AudioSession(websocket=None)
+    session._sounddevice = fake
+    samples = np.zeros((960, 2), dtype=np.float32)
+    session._write_output(samples)
+    assert fake.output.kwargs["device"] == 4
+    assert fake.output.kwargs["samplerate"] == 48000
+    assert fake.output.kwargs["channels"] == 2
+    assert fake.output.written.shape == (960, 2)
+    session._close_output()
 
 
 def test_host_microphone_mute_is_independent_of_viewer_audio_state():
