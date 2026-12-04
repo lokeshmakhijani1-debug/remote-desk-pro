@@ -650,6 +650,7 @@ async def run_once(args, stop_event=None):
         stream_config = {"quality": "auto", "monitor_index": 1, "last_activity": time.monotonic()}
         viewer_id = "unknown"
         audio_session = None
+        audio_ice_servers = DEFAULT_AUDIO_ICE_SERVERS
         recorder = None
         privacy_banner = None
         telemetry = TelemetryTracker()
@@ -810,6 +811,22 @@ async def run_once(args, stop_event=None):
                 if isinstance(packet, bytes):
                     continue
                 message = json.loads(packet)
+                if message.get("type") == "connected":
+                    configured = message.get("ice_servers")
+                    if isinstance(configured, list):
+                        validated = []
+                        for server in configured:
+                            if not isinstance(server, dict) or not isinstance(server.get("urls"), str):
+                                continue
+                            if not server["urls"].startswith(("stun:", "stuns:", "turn:", "turns:")):
+                                continue
+                            item = {"urls": server["urls"]}
+                            if isinstance(server.get("username"), str): item["username"] = server["username"]
+                            if isinstance(server.get("credential"), str): item["credential"] = server["credential"]
+                            validated.append(item)
+                        if validated:
+                            audio_ice_servers = validated
+                    continue
                 if message.get("type") == "host_heartbeat_ack":
                     log.info("Server heartbeat acknowledged.")
                     continue
@@ -836,7 +853,7 @@ async def run_once(args, stop_event=None):
                     try:
                         if audio_session is not None:
                             await audio_session.close()
-                        audio_session = AudioSession(ws, ice_servers=DEFAULT_AUDIO_ICE_SERVERS)
+                        audio_session = AudioSession(ws, ice_servers=audio_ice_servers)
                         await audio_session.accept_offer(message.get("sdp") or {})
                     except Exception as exc:
                         log.warning("Host audio negotiation failed; screen sharing remains active: %s", exc)
