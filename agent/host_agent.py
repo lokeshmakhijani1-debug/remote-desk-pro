@@ -726,6 +726,8 @@ async def run_once(args, stop_event=None):
             log.warning("Discarded invalid outgoing transfer checkpoint", exc_info=True)
         streaming = asyncio.Event()
         stream_config = {"quality": "auto", "monitor_index": 1, "last_activity": time.monotonic()}
+        viewer_id = "unknown"
+        audio_session = None
         audio_ice_servers = response.get("ice_servers") or DEFAULT_AUDIO_ICE_SERVERS
         host_audio_muted = False
 
@@ -758,8 +760,6 @@ async def run_once(args, stop_event=None):
 
         _start_audio_control_panel(asyncio.get_running_loop(), ui_start_host_audio_call,
                                    ui_toggle_host_audio_mute, ui_hangup_audio_call)
-        viewer_id = "unknown"
-        audio_session = None
         recorder = None
         privacy_banner = None
         telemetry = TelemetryTracker()
