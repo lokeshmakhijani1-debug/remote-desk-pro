@@ -959,6 +959,49 @@ async def run_once(args, stop_event=None):
                     else:
                         await ws.send(json.dumps({"type":"host_denied"}))
                         set_status("Connection denied by host")
+                elif message.get("type") == "workflow_run" and streaming.is_set():
+                    try:
+                        workflow_id = int(message.get("workflow_id", 0))
+                        workflow = message.get("workflow")
+                        allowed_actions = {"mouse_down", "key_down", "key_up", "mouse_scroll", "clear_input", "checkpoint"}
+                        steps = workflow.get("steps") if isinstance(workflow, dict) else None
+                        if (workflow_id <= 0 or workflow.get("schema_version") != 1
+                                or workflow.get("coordinate_space") != "normalized_0_to_1"
+                                or not isinstance(steps, list) or not 1 <= len(steps) <= 10000
+                                or any(not isinstance(step, dict) or step.get("action") not in allowed_actions
+                                       for step in steps)):
+                            raise ValueError("Saved workflow payload failed host validation")
+                        replay_engine = WorkflowReplayEngine()
+                        replay_engine.root.mkdir(parents=True, exist_ok=True)
+                        target = replay_engine.root / ("workflow_remote_" + str(workflow_id) + ".json")
+                        temporary = target.with_suffix(".json.tmp")
+                        temporary.write_text(json.dumps(workflow, ensure_ascii=False), encoding="utf-8")
+                        os.replace(temporary, target)
+                        if workflow_replay_task is not None and not workflow_replay_task.done():
+                            await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "A host workflow replay is already running."}))
+                            target.unlink(missing_ok=True)
+                        else:
+                            workflow_replay_cancel.clear()
+                            async def execute_saved_workflow(engine, workflow_path):
+                                try:
+                                    result = await asyncio.to_thread(engine.replay, workflow_path, cancel_event=workflow_replay_cancel)
+                                    if result.get("cancelled"):
+                                        detail = "Workflow replay stopped after " + str(int(result.get("executed", 0))) + " steps."
+                                    else:
+                                        detail = "Workflow replayed: " + str(int(result.get("executed", 0))) + "/" + str(int(result.get("steps", 0))) + " steps."
+                                    if result.get("warnings"):
+                                        detail += " (" + str(len(result["warnings"])) + " warnings)"
+                                except Exception as exc:
+                                    detail = "Workflow replay failed: " + str(exc)[:180]
+                                finally:
+                                    workflow_path.unlink(missing_ok=True)
+                                if streaming.is_set():
+                                    await ws.send(json.dumps({"type": "workflow_replay_status", "detail": detail}))
+                            workflow_replay_task = asyncio.create_task(execute_saved_workflow(replay_engine, target))
+                            await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "Saved workflow replay started on the host."}))
+                    except Exception as exc:
+                        log.warning("Saved workflow replay request rejected: %s", exc)
+                        await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "Workflow replay failed: " + str(exc)[:160]}))
                 elif message.get("type") == "audio_call_offer" and streaming.is_set():
                     accepted = await _request_audio_call_consent()
                     if not accepted:
