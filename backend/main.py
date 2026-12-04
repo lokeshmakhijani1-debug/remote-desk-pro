@@ -1113,7 +1113,7 @@ async def viewer_socket(ws: WebSocket, device_id: str):
                     await ws.send_json({"type":"input_pending","operation":"text","detail":"Waiting for host approval"})
                 elif validate_text_event(event):
                     await hub.relay(device_id, ws, raw)
-            elif kind in ("audio_call_offer", "audio_call_answer", "audio_call_ice", "audio_call_hangup", "audio_call_host_mute", "audio_call_error") and hub.is_approved(device_id):
+            elif kind in ("audio_call_offer", "audio_call_answer", "audio_call_ice", "audio_call_hangup", "audio_call_host_mute", "audio_call_error", "audio_call_rejected", "workflow_replay_status") and hub.is_approved(device_id):
                 await hub.relay(device_id, ws, raw)
             elif kind == "clipboard_update" and hub.is_approved(device_id):
                 if validate_clipboard(event):
