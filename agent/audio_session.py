@@ -15,6 +15,11 @@ from typing import Any
 log = logging.getLogger("remote-desk-agent.audio")
 
 DEFAULT_AUDIO_ICE_SERVERS = ("stun:stun.l.google.com:19302",)
+DEFAULT_INPUT_DEVICE = 1
+DEFAULT_OUTPUT_DEVICE = 4
+AUDIO_SAMPLE_RATE = 48000
+AUDIO_FRAME_SAMPLES = 960
+AUDIO_OUTPUT_CHANNELS = 2
 OPUS_MAX_AVERAGE_BITRATE = 28000
 
 
@@ -53,7 +58,7 @@ def limit_opus_sdp_bitrate(sdp: str, bitrate: int = OPUS_MAX_AVERAGE_BITRATE) ->
 try:
     from aiortc import MediaStreamTrack, RTCPeerConnection, RTCSessionDescription, RTCConfiguration, RTCIceServer
     from aiortc.sdp import candidate_from_sdp
-    from av import AudioFrame
+    from av import AudioFrame, AudioResampler
 except Exception as exc:  # pragma: no cover - exercised on minimal installs
     MediaStreamTrack = object  # type: ignore[assignment,misc]
     RTCPeerConnection = None
@@ -62,6 +67,7 @@ except Exception as exc:  # pragma: no cover - exercised on minimal installs
     RTCIceServer = None
     candidate_from_sdp = None
     AudioFrame = None
+    AudioResampler = None
     _AIORTC_IMPORT_ERROR = exc
 else:
     _AIORTC_IMPORT_ERROR = None
@@ -86,8 +92,9 @@ class HostMicrophoneTrack(MediaStreamTrack):
             if self._sounddevice is None:
                 import sounddevice as sd
                 self._sounddevice = sd
-            self._stream = self._sounddevice.RawInputStream(
-                samplerate=48000, channels=1, dtype="int16", blocksize=960,
+            self._stream = self._sounddevice.InputStream(
+                device=DEFAULT_INPUT_DEVICE, samplerate=AUDIO_SAMPLE_RATE,
+                channels=1, dtype="float32", blocksize=AUDIO_FRAME_SAMPLES,
                 callback=self._capture_callback,
             )
             self._stream.start()
@@ -100,11 +107,13 @@ class HostMicrophoneTrack(MediaStreamTrack):
         if status:
             log.debug("Microphone callback status: %s", status)
         try:
-            self._frames.put_nowait(bytes(indata))
+            import numpy as np
+            pcm = (np.clip(np.asarray(indata, dtype=np.float32).reshape(-1), -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
+            self._frames.put_nowait(pcm)
         except queue.Full:
             try:
                 self._frames.get_nowait()
-                self._frames.put_nowait(bytes(indata))
+                self._frames.put_nowait(pcm)
             except (queue.Empty, queue.Full):
                 pass
 
@@ -119,12 +128,14 @@ class HostMicrophoneTrack(MediaStreamTrack):
                 payload = await asyncio.to_thread(self._frames.get, True, 0.04)
             except queue.Empty:
                 payload = self._silence
-        frame = AudioFrame(format="s16", layout="mono", samples=960)
-        frame.planes[0].update(payload[:frame.planes[0].buffer_size])
-        frame.sample_rate = 48000
+        expected_bytes = AUDIO_FRAME_SAMPLES * 2
+        payload = payload[:expected_bytes].ljust(expected_bytes, b"\x00")
+        frame = AudioFrame(format="s16", layout="mono", samples=AUDIO_FRAME_SAMPLES)
+        frame.planes[0].update(payload)
+        frame.sample_rate = AUDIO_SAMPLE_RATE
         frame.pts = self._pts
         frame.time_base = Fraction(1, 48000)
-        self._pts += 960
+        self._pts += AUDIO_FRAME_SAMPLES
         return frame
 
     def stop(self):
@@ -185,6 +196,41 @@ class AudioSession:
             "sdp": {"type": self.pc.localDescription.type, "sdp": limit_opus_sdp_bitrate(self.pc.localDescription.sdp)},
         }))
 
+    async def create_offer(self):
+        """Start a host-initiated call and signal its offer to the connected viewer."""
+        if RTCPeerConnection is None:
+            raise RuntimeError("WebRTC audio dependencies are unavailable") from _AIORTC_IMPORT_ERROR
+        await self.close()
+        self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
+        self.microphone = HostMicrophoneTrack()
+        self.microphone.enabled = not self._muted
+        self.pc.addTrack(self.microphone)
+
+        @self.pc.on("track")
+        def on_track(track):
+            if track.kind == "audio":
+                task = asyncio.create_task(self._play_remote_audio(track))
+                self._playback_tasks.add(task)
+                task.add_done_callback(self._playback_tasks.discard)
+
+        offer = await self.pc.createOffer()
+        await self.pc.setLocalDescription(offer)
+        await self.websocket.send(__import__("json").dumps({
+            "type": "audio_call_offer",
+            "sdp": {"type": self.pc.localDescription.type, "sdp": limit_opus_sdp_bitrate(self.pc.localDescription.sdp)},
+            "initiator": "host",
+        }))
+
+    async def accept_answer(self, sdp: dict):
+        if self.pc is None:
+            raise RuntimeError("No outgoing host audio call is pending")
+        await self.pc.setRemoteDescription(
+            RTCSessionDescription(sdp=str(sdp.get("sdp", "")), type="answer")
+        )
+        for candidate in self._pending_candidates:
+            await self._apply_candidate(candidate)
+        self._pending_candidates.clear()
+
     async def add_ice_candidate(self, candidate: dict):
         if not candidate or not candidate.get("candidate"):
             return
@@ -211,37 +257,31 @@ class AudioSession:
         try:
             import sounddevice as sd
             self._sounddevice = sd
+            if AudioResampler is None:
+                raise RuntimeError("PyAV audio resampling is unavailable")
+            resampler = AudioResampler(format="flt", layout="stereo", rate=AUDIO_SAMPLE_RATE)
         except Exception as exc:
             log.warning("Host playback unavailable; remote audio will be discarded: %s", exc)
             self._sounddevice = None
+            return
         while True:
             try:
                 frame = await track.recv()
-                if self._sounddevice is None:
-                    continue
-                try:
-                    import numpy as np
-                    samples = frame.to_ndarray()
-                    if samples.ndim == 2:
-                        samples = samples.T
-                    if samples.dtype != np.int16:
-                        samples = np.clip(samples, -1.0, 1.0)
-                        samples = (samples * 32767).astype(np.int16)
-                    await asyncio.to_thread(self._write_output, samples, frame.sample_rate)
-                except Exception as exc:
-                    log.warning("Host audio playback frame dropped: %s", exc)
+                for output_frame in resampler.resample(frame):
+                    samples = output_frame.to_ndarray().reshape(-1, AUDIO_OUTPUT_CHANNELS)
+                    await asyncio.to_thread(self._write_output, samples)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                log.info("Remote audio track ended: %s", exc)
+                log.info("Remote audio track ended or playback failed: %s", exc)
                 break
 
-    def _write_output(self, samples, sample_rate):
+    def _write_output(self, samples):
         try:
-            channels = int(samples.shape[1]) if getattr(samples, "ndim", 1) > 1 else 1
             if self._output is None:
                 self._output = self._sounddevice.OutputStream(
-                    samplerate=int(sample_rate), channels=channels, dtype="int16"
+                    device=DEFAULT_OUTPUT_DEVICE, samplerate=AUDIO_SAMPLE_RATE,
+                    channels=AUDIO_OUTPUT_CHANNELS, dtype="float32", blocksize=0,
                 )
                 self._output.start()
             self._output.write(samples)
