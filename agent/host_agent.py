@@ -1037,6 +1037,11 @@ async def run_once(args, stop_event=None):
                         audio_session.set_muted(bool(message.get("muted")))
                 elif message.get("type") == "audio_call_rejected":
                     set_status("Phone viewer declined the host audio call")
+                elif message.get("type") == "audio_call_error":
+                    if audio_session is not None:
+                        await audio_session.close()
+                        audio_session = None
+                    set_status("Audio call ended because the phone could not start audio")
                 elif message.get("type") == "audio_call_hangup":
                     if audio_session is not None:
                         await audio_session.close()
