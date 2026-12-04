@@ -290,9 +290,10 @@ export default function App(){
        if(new TextEncoder().encode(raw).length!==pending.total_bytes)throw new Error("Workflow export length verification failed.");
        const workflow=JSON.parse(raw);
        void request<{id:number}>("/api/workflows",token,{workflow,source_recording:workflow.source_recording?.filename||pending.filename,description:String(workflow.notes||"")})
-        .then(()=>loadSavedWorkflows()).then(()=>setToast("Converted workflow saved to your private Workflow Library."))
-        .catch(e=>setToast(e instanceof Error?e.message:"Could not save converted workflow"));
-      }catch(e){setToast(e instanceof Error?e.message:"The converted workflow JSON was invalid.");}
+        .then(async()=>{await loadSavedWorkflows();setToast("Workflow saved. Your Workflow Library has been refreshed.");})
+        .catch(e=>setToast(e instanceof Error?e.message:"Could not save converted workflow"))
+        .finally(()=>setConvertingRecording(null));
+      }catch(e){setConvertingRecording(null);setToast(e instanceof Error?e.message:"The converted workflow JSON was invalid.");}
      }
     if(m.type==="file_accept")void uploadPendingFile(transferOffset.current);
     if(m.type==="file_reject"){pendingFile.current=null;setTransferStatus("Host declined the file");}
