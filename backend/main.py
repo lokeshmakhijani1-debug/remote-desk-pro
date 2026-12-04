@@ -417,6 +417,8 @@ async def run_saved_workflow(workflow_id: int, data: WorkflowRunIn,
                              authorization: str | None = Header(default=None),
                              db: Session = Depends(db_session)):
     user = current_user(authorization, db)
+    if user.role not in ("admin", "technician"):
+        raise HTTPException(403, "Read-only users cannot run host workflows")
     workflow_row = db.scalar(select(SavedWorkflow).where(
         SavedWorkflow.id == workflow_id, SavedWorkflow.owner_id == user.id
     ))
