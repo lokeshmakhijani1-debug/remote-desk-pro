@@ -28,7 +28,18 @@ def build_audio_rtc_configuration(ice_servers=None):
     if RTCConfiguration is None or RTCIceServer is None:
         raise RuntimeError("aiortc ICE configuration is unavailable") from _AIORTC_IMPORT_ERROR
     urls = DEFAULT_AUDIO_ICE_SERVERS if ice_servers is None else ice_servers
-    servers = [RTCIceServer(urls=url) if isinstance(url, str) else url for url in urls]
+    servers = []
+    for server in urls:
+        if isinstance(server, str):
+            servers.append(RTCIceServer(urls=server))
+        elif isinstance(server, dict) and isinstance(server.get("urls"), (str, list, tuple)):
+            servers.append(RTCIceServer(
+                urls=server["urls"],
+                username=server.get("username"),
+                credential=server.get("credential"),
+            ))
+        else:
+            servers.append(server)
     return RTCConfiguration(iceServers=servers)
 
 
