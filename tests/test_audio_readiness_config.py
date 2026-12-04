@@ -38,6 +38,18 @@ def test_aiortc_configuration_contains_public_stun_server():
     assert configuration.iceServers[0].urls == "stun:stun.l.google.com:19302"
 
 
+def test_aiortc_configuration_preserves_turn_credentials_from_server_payload():
+    configuration = build_audio_rtc_configuration([{
+        "urls": "turn:turn.example.test:3478",
+        "username": "staging-user",
+        "credential": "staging-credential",
+    }])
+    assert len(configuration.iceServers) == 1
+    assert configuration.iceServers[0].urls == "turn:turn.example.test:3478"
+    assert configuration.iceServers[0].username == "staging-user"
+    assert configuration.iceServers[0].credential == "staging-credential"
+
+
 def test_host_opus_sdp_advertises_28_kbps_cap_and_fec():
     sdp = (
         "v=0\r\n"
