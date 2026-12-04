@@ -823,7 +823,10 @@ async def host_socket(ws: WebSocket, device_id: str):
                 pass
         device.online = True
         db.commit()
-        await ws.send_json({"type":"connected","device_id":device_id})
+        ice_servers = [{"urls": settings.stun_url}]
+        if settings.turn_url:
+            ice_servers.append({"urls": settings.turn_url, "username": settings.turn_username, "credential": settings.turn_credential})
+        await ws.send_json({"type":"connected","device_id":device_id,"ice_servers":ice_servers})
         await hub.relay(device_id, ws, json.dumps({"type":"host_online"}))
         # A viewer may already be waiting while this host reconnects.
         if hub.viewers.get(device_id):
