@@ -107,6 +107,11 @@ def test_saved_workflow_run_dispatches_only_to_owner_approved_host(workflow_clie
         async def send_json(self, payload): self.messages.append(payload)
 
     fake_host = FakeHost()
+    with Session() as db:
+        readonly = User(email="workflow-readonly@example.test",
+                        password_hash=hash_secret("not-a-real-password"), role="read_only")
+        db.add(readonly); db.commit(); db.refresh(readonly)
+        readonly_token = issue_token(str(readonly.id), readonly.role)
     monkeypatch.setitem(main.hub.hosts, device_id, fake_host)
     main.hub.approved.add(device_id)
     try:
@@ -114,6 +119,10 @@ def test_saved_workflow_run_dispatches_only_to_owner_approved_host(workflow_clie
                              headers={"Authorization": "Bearer " + other},
                              json={"device_id": device_id})
         assert denied.status_code == 404
+        readonly_denied = client.post(f"/api/workflows/{workflow_id}/run",
+                                      headers={"Authorization": "Bearer " + readonly_token},
+                                      json={"device_id": device_id})
+        assert readonly_denied.status_code == 403
         response = client.post(f"/api/workflows/{workflow_id}/run",
                                headers={"Authorization": "Bearer " + owner},
                                json={"device_id": device_id})
