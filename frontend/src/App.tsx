@@ -70,7 +70,7 @@ export default function App(){
     const remoteStream=event.streams?.[0]||new MediaStream([event.track]);
     if(!remoteAudioElRef.current){
      const element=document.createElement("audio");
-     element.autoplay=true;element.playsInline=true;element.muted=false;
+     element.autoplay=true;element.setAttribute("playsinline","");element.muted=false;
      document.body.appendChild(element);
      remoteAudioElRef.current=element;
     }
@@ -151,7 +151,7 @@ export default function App(){
       for(const track of stream.getAudioTracks())pc.addTrack(track,stream);
       pc.ontrack=event=>{
        const remoteStream=event.streams?.[0]||new MediaStream([event.track]);
-       if(!remoteAudioElRef.current){const element=document.createElement("audio");element.autoplay=true;element.playsInline=true;element.muted=false;document.body.appendChild(element);remoteAudioElRef.current=element;}
+       if(!remoteAudioElRef.current){const element=document.createElement("audio");element.autoplay=true;element.setAttribute("playsinline","");element.muted=false;document.body.appendChild(element);remoteAudioElRef.current=element;}
        remoteAudioElRef.current.srcObject=remoteStream;
        void remoteAudioElRef.current.play().catch(()=>setToast("Tap the page once to enable remote audio playback."));
       };
