@@ -1,4 +1,4 @@
-FROM node:24-alpine AS frontend-build
+FROM node:22-bookworm-slim AS frontend-build
 WORKDIR /app/frontend
 ARG VITE_CONTACT_EMAIL
 ENV VITE_CONTACT_EMAIL=${VITE_CONTACT_EMAIL}
