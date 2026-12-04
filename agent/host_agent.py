@@ -760,7 +760,6 @@ async def run_once(args, stop_event=None):
                                    ui_toggle_host_audio_mute, ui_hangup_audio_call)
         viewer_id = "unknown"
         audio_session = None
-        audio_ice_servers = DEFAULT_AUDIO_ICE_SERVERS
         recorder = None
         privacy_banner = None
         telemetry = TelemetryTracker()
