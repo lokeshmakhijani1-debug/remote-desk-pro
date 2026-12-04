@@ -182,8 +182,14 @@ export default function App(){
       pendingAudioIceRef.current.push(candidate);
      }
     }
-    if(m.type==="audio_call_error"){setToast(String(m.detail||"Host audio unavailable; screen sharing is unaffected."));}
-    if(m.type==="audio_call_rejected"){setToast(String(m.detail||"The Windows host declined the audio call."));}
+    if(m.type==="audio_call_error"||m.type==="audio_call_rejected"){
+     audioCallWantedRef.current=false;
+     localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
+     pcRef.current?.close();pcRef.current=null;pendingAudioIceRef.current=[];
+     if(remoteAudioElRef.current){remoteAudioElRef.current.srcObject=null;remoteAudioElRef.current.remove();remoteAudioElRef.current=null;}
+     setAudioCallActive(false);setMicMuted(false);setHostMicMuted(false);
+     setToast(String(m.detail||(m.type==="audio_call_rejected"?"The Windows host declined the audio call.":"Host audio unavailable; screen sharing is unaffected.")));
+    }
     if(m.type==="audio_call_hangup"){
      audioCallWantedRef.current=false;audioReconnectWanted.current=false;
      localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
