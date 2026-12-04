@@ -122,6 +122,9 @@ class WorkflowSaveIn(BaseModel):
     description: str = Field(default="", max_length=1000)
     source_recording: str | None = Field(default=None, max_length=255)
 
+class WorkflowRunIn(BaseModel):
+    device_id: str = Field(min_length=8, max_length=64)
+
 
 _attempts: dict[str, list[float]] = defaultdict(list)
 
@@ -407,6 +410,35 @@ def list_saved_workflows(authorization: str | None = Header(default=None), db: S
              "source_recording": row.source_recording, "is_public": row.is_public,
              "created_at": row.created_at.isoformat(), "step_count": len((row.workflow or {}).get("steps", []))}
             for row in rows]
+
+
+@app.post("/api/workflows/{workflow_id}/run")
+async def run_saved_workflow(workflow_id: int, data: WorkflowRunIn,
+                             authorization: str | None = Header(default=None),
+                             db: Session = Depends(db_session)):
+    user = current_user(authorization, db)
+    workflow_row = db.scalar(select(SavedWorkflow).where(
+        SavedWorkflow.id == workflow_id, SavedWorkflow.owner_id == user.id
+    ))
+    device = db.scalar(select(Device).where(
+        Device.device_id == data.device_id, Device.owner_id == user.id
+    ))
+    if not workflow_row or not device:
+        raise HTTPException(404, "Workflow or owned host device not found")
+    if not hub.is_approved(device.device_id):
+        raise HTTPException(409, "The host must be online with an approved viewer session")
+    host = hub.hosts.get(device.device_id)
+    if host is None:
+        raise HTTPException(409, "The Windows host is offline")
+    workflow = _private_workflow_payload(workflow_row.workflow)
+    try:
+        await host.send_json({"type": "workflow_run", "workflow_id": workflow_row.id,
+                              "workflow": workflow})
+    except (WebSocketDisconnect, OSError, RuntimeError):
+        raise HTTPException(503, "Could not deliver workflow to the Windows host")
+    audit(db, "workflow.run_requested", user.id, device.device_id,
+          detail=f"workflow_id={workflow_row.id}")
+    return {"id": workflow_row.id, "detail": "Workflow replay request delivered to the connected host."}
 
 
 @app.delete("/api/workflows/{workflow_id}")
@@ -900,7 +932,7 @@ async def host_socket(ws: WebSocket, device_id: str):
                     continue
                 payload = {"type":"telemetry","fps":fps,"ping_ms":ping_ms,"upload_kbps":upload,"download_kbps":download}
                 await hub.relay(device_id, ws, json.dumps(payload))
-            elif kind in ("audio_call_offer", "audio_call_answer", "audio_call_ice", "audio_call_hangup", "audio_call_host_mute", "audio_call_error") and hub.is_approved(device_id):
+            elif kind in ("audio_call_offer", "audio_call_answer", "audio_call_ice", "audio_call_hangup", "audio_call_host_mute", "audio_call_error", "audio_call_rejected", "workflow_replay_status") and hub.is_approved(device_id):
                 await hub.relay(device_id, ws, raw)
             elif kind == "clipboard_update" and hub.is_approved(device_id):
                 if validate_clipboard(event):
