@@ -24,4 +24,4 @@ RUN groupadd --system appgroup \
     && chown -R appuser:appgroup /app
 USER root
 EXPOSE 8080
-CMD ["sh","-c","chown appuser:appgroup /data && exec gosu appuser uvicorn backend.main:app --host 0.0.0.0 --port \"${PORT:-8080}\""]
+CMD ["sh","-c","mkdir -p /data && chown appuser:appgroup /data && exec gosu appuser uvicorn backend.main:app --host 0.0.0.0 --port \"${PORT:-8080}\" --proxy-headers --forwarded-allow-ips='*'"]
