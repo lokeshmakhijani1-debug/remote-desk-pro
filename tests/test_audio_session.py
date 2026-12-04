@@ -76,6 +76,42 @@ def test_host_microphone_mute_is_independent_of_viewer_audio_state():
     assert session.microphone.enabled is True
 
 
+def test_host_can_initiate_audio_offer_and_accept_browser_answer_without_hardware(monkeypatch):
+    import json
+    from aiortc import RTCPeerConnection, RTCSessionDescription
+
+    class MissingAudioDevice:
+        def InputStream(self, **_kwargs):
+            raise OSError("no physical audio device")
+
+    monkeypatch.setitem(sys.modules, "sounddevice", MissingAudioDevice())
+
+    class FakeWebSocket:
+        def __init__(self): self.messages = []
+        async def send(self, value): self.messages.append(value)
+
+    async def scenario():
+        viewer = RTCPeerConnection()
+        viewer.addTransceiver("audio", direction="sendrecv")
+        websocket = FakeWebSocket()
+        host = AudioSession(websocket, ice_servers=[])
+        try:
+            await host.create_offer()
+            offer = json.loads(websocket.messages[-1])
+            assert offer["type"] == "audio_call_offer"
+            assert offer["initiator"] == "host"
+            await viewer.setRemoteDescription(RTCSessionDescription(**offer["sdp"]))
+            answer = await viewer.createAnswer()
+            await viewer.setLocalDescription(answer)
+            await host.accept_answer({"sdp": viewer.localDescription.sdp})
+            assert host.pc.signalingState == "stable"
+        finally:
+            await host.close()
+            await viewer.close()
+
+    asyncio.run(scenario())
+
+
 def test_host_audio_offer_answer_negotiation_works_without_sound_hardware():
     from aiortc import RTCPeerConnection
 
