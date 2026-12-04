@@ -51,6 +51,7 @@ HOST_WS_PING_TIMEOUT_SECONDS = 30
 HOST_HEARTBEAT_INTERVAL_SECONDS = 15
 
 _AUDIO_UI_REQUESTS = queue.Queue()
+_AUDIO_UI_READY = threading.Event()
 
 
 def _start_audio_control_panel(loop, call_callback, mute_callback, hangup_callback):
@@ -116,13 +117,38 @@ def _start_audio_control_panel(loop, call_callback, mute_callback, hangup_callba
                     dialog.protocol("WM_DELETE_WINDOW", lambda: finish(False))
                 root.after(150, poll_requests)
             root.after(150, poll_requests)
+            _AUDIO_UI_READY.set()
             root.mainloop()
         except Exception:
             log.warning("Audio call desktop controls could not be opened", exc_info=True)
     threading.Thread(target=run_ui, name="RemoteDeskAudioUI", daemon=True).start()
 
 
+def _native_audio_call_consent():
+    """Fallback prompt for Windows hosts where Tk cannot create an interactive window."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        flags = 0x00000004 | 0x00000020 | 0x00040000  # YES/NO, question icon, topmost
+        return ctypes.windll.user32.MessageBoxW(
+            None,
+            "The connected phone is requesting a two-way audio call.\n\nAllow microphone and speaker access?",
+            "Remote Desk Pro — Incoming Audio Call",
+            flags,
+        ) == 6  # IDYES
+    except Exception:
+        log.warning("Native Windows audio consent dialog could not be displayed", exc_info=True)
+        return False
+
+
 async def _request_audio_call_consent(timeout_seconds=120):
+    # Wait briefly for the Tk control panel to become interactive. If tkinter is
+    # unavailable in a packaged agent or the desktop session is non-interactive,
+    # use a native Windows consent dialog rather than silently timing out.
+    ui_ready = await asyncio.to_thread(_AUDIO_UI_READY.wait, 3.0)
+    if not ui_ready:
+        return await asyncio.to_thread(_native_audio_call_consent)
     request = {"done": threading.Event(), "accepted": False}
     _AUDIO_UI_REQUESTS.put(request)
     completed = await asyncio.to_thread(request["done"].wait, timeout_seconds)

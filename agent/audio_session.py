@@ -23,6 +23,34 @@ AUDIO_OUTPUT_CHANNELS = 2
 OPUS_MAX_AVERAGE_BITRATE = 28000
 
 
+def resolve_audio_device(sounddevice_module: Any, preferred_index: int, direction: str):
+    """Keep the configured Realtek device when valid; otherwise find a usable endpoint."""
+    channel_key = "max_input_channels" if direction == "input" else "max_output_channels"
+    try:
+        devices = sounddevice_module.query_devices()
+        if isinstance(devices, dict):
+            devices = [devices]
+        devices = list(devices)
+    except Exception:
+        return preferred_index
+    def usable(index):
+        return (isinstance(index, int) and 0 <= index < len(devices)
+                and int(devices[index].get(channel_key, 0) or 0) > 0)
+    if usable(preferred_index):
+        return preferred_index
+    for index, device in enumerate(devices):
+        if usable(index) and "realtek" in str(device.get("name", "")).casefold():
+            return index
+    try:
+        defaults = sounddevice_module.default.device
+        default_index = defaults[0 if direction == "input" else 1]
+        if usable(default_index):
+            return int(default_index)
+    except Exception:
+        pass
+    return next((index for index in range(len(devices)) if usable(index)), None)
+
+
 def build_audio_rtc_configuration(ice_servers=None):
     """Build aiortc ICE configuration with public STUN fallback."""
     if RTCConfiguration is None or RTCIceServer is None:
@@ -89,7 +117,7 @@ class HostMicrophoneTrack(MediaStreamTrack):
 
     kind = "audio"
 
-    def __init__(self, sounddevice_module: Any = None):
+    def __init__(self, sounddevice_module: Any = None, device: int = DEFAULT_INPUT_DEVICE):
         if MediaStreamTrack is not object:
             super().__init__()
         self.enabled = True
@@ -103,10 +131,11 @@ class HostMicrophoneTrack(MediaStreamTrack):
             if self._sounddevice is None:
                 import sounddevice as sd
                 self._sounddevice = sd
+            selected_device = resolve_audio_device(self._sounddevice, device, "input")
             self._stream = self._sounddevice.InputStream(
-                device=DEFAULT_INPUT_DEVICE, samplerate=AUDIO_SAMPLE_RATE,
+                device=selected_device, samplerate=AUDIO_SAMPLE_RATE,
                 channels=1, dtype="float32", blocksize=AUDIO_FRAME_SAMPLES,
-                callback=self._capture_callback,
+                latency="low", callback=self._capture_callback,
             )
             self._stream.start()
             log.info("Host microphone capture started.")
@@ -120,13 +149,17 @@ class HostMicrophoneTrack(MediaStreamTrack):
         try:
             import numpy as np
             pcm = (np.clip(np.asarray(indata, dtype=np.float32).reshape(-1), -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
-            self._frames.put_nowait(pcm)
-        except queue.Full:
             try:
-                self._frames.get_nowait()
                 self._frames.put_nowait(pcm)
-            except (queue.Empty, queue.Full):
-                pass
+            except queue.Full:
+                # Drop the oldest frame to keep microphone latency bounded.
+                try:
+                    self._frames.get_nowait()
+                    self._frames.put_nowait(pcm)
+                except (queue.Empty, queue.Full):
+                    pass
+        except Exception:
+            log.debug("Microphone capture callback dropped an invalid frame", exc_info=True)
 
     async def recv(self):
         if AudioFrame is None:
@@ -177,13 +210,26 @@ class AudioSession:
         self._output = None
         self._sounddevice = None
         self._muted = False
+        self._input_device = DEFAULT_INPUT_DEVICE
+        self._output_device = DEFAULT_OUTPUT_DEVICE
+
+    def _prepare_audio_devices(self):
+        if self._sounddevice is None:
+            import sounddevice as sd
+            self._sounddevice = sd
+        self._input_device = resolve_audio_device(self._sounddevice, DEFAULT_INPUT_DEVICE, "input")
+        self._output_device = resolve_audio_device(self._sounddevice, DEFAULT_OUTPUT_DEVICE, "output")
 
     async def accept_offer(self, sdp: dict):
         if RTCPeerConnection is None:
             raise RuntimeError("WebRTC audio dependencies are unavailable") from _AIORTC_IMPORT_ERROR
         await self.close()
+        try:
+            self._prepare_audio_devices()
+        except Exception as exc:
+            log.warning("Audio device enumeration unavailable; using configured Windows defaults: %s", exc)
         self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
-        self.microphone = HostMicrophoneTrack()
+        self.microphone = HostMicrophoneTrack(self._sounddevice, self._input_device)
         self.microphone.enabled = not self._muted
         self.pc.addTrack(self.microphone)
 
@@ -212,8 +258,12 @@ class AudioSession:
         if RTCPeerConnection is None:
             raise RuntimeError("WebRTC audio dependencies are unavailable") from _AIORTC_IMPORT_ERROR
         await self.close()
+        try:
+            self._prepare_audio_devices()
+        except Exception as exc:
+            log.warning("Audio device enumeration unavailable; using configured Windows defaults: %s", exc)
         self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
-        self.microphone = HostMicrophoneTrack()
+        self.microphone = HostMicrophoneTrack(self._sounddevice, self._input_device)
         self.microphone.enabled = not self._muted
         self.pc.addTrack(self.microphone)
 
@@ -266,8 +316,9 @@ class AudioSession:
 
     async def _play_remote_audio(self, track):
         try:
-            import sounddevice as sd
-            self._sounddevice = sd
+            if self._sounddevice is None:
+                import sounddevice as sd
+                self._sounddevice = sd
             if AudioResampler is None:
                 raise RuntimeError("PyAV audio resampling is unavailable")
             resampler = AudioResampler(format="flt", layout="stereo", rate=AUDIO_SAMPLE_RATE)
@@ -291,8 +342,9 @@ class AudioSession:
         try:
             if self._output is None:
                 self._output = self._sounddevice.OutputStream(
-                    device=DEFAULT_OUTPUT_DEVICE, samplerate=AUDIO_SAMPLE_RATE,
-                    channels=AUDIO_OUTPUT_CHANNELS, dtype="float32", blocksize=0,
+                    device=self._output_device, samplerate=AUDIO_SAMPLE_RATE,
+                    channels=AUDIO_OUTPUT_CHANNELS, dtype="float32", blocksize=AUDIO_FRAME_SAMPLES,
+                    latency="low",
                 )
                 self._output.start()
             self._output.write(samples)

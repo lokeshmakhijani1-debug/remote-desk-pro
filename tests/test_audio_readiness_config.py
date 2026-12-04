@@ -13,11 +13,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_browser_audio_capture_enables_acoustic_echo_protection_and_stun():
     source = (ROOT / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
-    assert "echoCancellation:true" in source
+    assert "echoCancellation:{ideal:true}" in source
     assert "event.streams?.[0]||new MediaStream([event.track])" in source
     assert "remoteAudioElRef.current.srcObject=remoteStream" in source
-    assert "noiseSuppression:true" in source
-    assert "autoGainControl:true" in source
+    assert "noiseSuppression:{ideal:true}" in source
+    assert "autoGainControl:{ideal:true}" in source
+    assert "viewerSocketAuthenticated.current" in source
+    assert "Wait until the Windows host approves this authenticated session" in source
     assert 'urls:"stun:stun.l.google.com:19302"' in source
     assert "maxBitrate=28000" in source
 
@@ -29,6 +31,8 @@ def test_host_agent_uses_public_stun_configuration():
     assert 'response.get("ice_servers") or DEFAULT_AUDIO_ICE_SERVERS' in source
     assert "_request_audio_call_consent()" in source
     assert "_start_audio_control_panel" in source
+    assert "_native_audio_call_consent" in source
+    assert "_AUDIO_UI_READY" in source
     assert DEFAULT_AUDIO_ICE_SERVERS == ("stun:stun.l.google.com:19302",)
 
 

@@ -3,7 +3,7 @@ import asyncio
 import sys
 import types
 
-from agent.audio_session import AudioSession, HostMicrophoneTrack
+from agent.audio_session import AudioSession, HostMicrophoneTrack, resolve_audio_device
 
 
 def test_microphone_falls_back_to_silence_without_an_audio_device(monkeypatch):
@@ -144,3 +144,31 @@ def test_host_audio_offer_answer_negotiation_works_without_sound_hardware():
             await viewer.close()
 
     asyncio.run(scenario())
+
+
+def test_audio_device_resolver_keeps_realtek_defaults_and_falls_back_by_direction():
+    class FakeSoundDevice:
+        default = types.SimpleNamespace(device=(0, 0))
+        def query_devices(self):
+            return [
+                {"name": "Microsoft Sound Mapper", "max_input_channels": 1, "max_output_channels": 2},
+                {"name": "Realtek Microphone", "max_input_channels": 1, "max_output_channels": 0},
+                {"name": "Realtek Speakers", "max_input_channels": 0, "max_output_channels": 2},
+            ]
+    fake = FakeSoundDevice()
+    assert resolve_audio_device(fake, 1, "input") == 1
+    assert resolve_audio_device(fake, 4, "output") == 2
+    assert resolve_audio_device(fake, 4, "input") == 1
+
+
+def test_audio_device_resolver_uses_default_when_realtek_is_not_available():
+    class FakeSoundDevice:
+        default = types.SimpleNamespace(device=(0, 1))
+        def query_devices(self):
+            return [
+                {"name": "USB Microphone", "max_input_channels": 1, "max_output_channels": 0},
+                {"name": "USB Headphones", "max_input_channels": 0, "max_output_channels": 2},
+            ]
+    fake = FakeSoundDevice()
+    assert resolve_audio_device(fake, 7, "input") == 0
+    assert resolve_audio_device(fake, 7, "output") == 1
