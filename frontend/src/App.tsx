@@ -9,7 +9,7 @@ const SESSION_STORAGE_KEY = "remote-desk-pro-session";
 const SUPPORT_EMAIL = (import.meta.env.VITE_CONTACT_EMAIL || "").trim();
 interface PersistedSession { sessionId: string; deviceId: string; viewerToken: string; }
 interface IncomingTransfer { transfer_id: string; name: string; total_size: number; sha256: string; chunk_size: number; offset: number; chunks: Uint8Array[]; }
-type Auth={access_token:string;user:User};type Pair={device_id:string;agent_secret:string;dynamic_password:string;password_expires_at:string};type Session={session_token:string;device_id:string;ice_servers:{urls:string}[]};
+type Auth={access_token:string;user:User};type Pair={device_id:string;agent_secret:string;dynamic_password:string;password_expires_at:string};type Session={session_token:string;device_id:string;ice_servers:{urls:string;username?:string;credential?:string}[]};
 const menu=[[ "Remote Control",Monitor],[ "Remote Management",Activity],[ "Meetings / Screen Share",Video],[ "Computers & Contacts",Computer],[ "Chat",MessageSquare],[ "File Transfer",Folder],[ "Workflow History",BookOpen],[ "Community Library",Globe2]] as const;
 
 function tokenExpiry(token:string):number{try{const payload=token.split(".")[1].replace(/-/g,"+").replace(/_/g,"/");return Number(JSON.parse(atob(payload)).exp)||0;}catch{return 0;}}
@@ -53,7 +53,8 @@ export default function App(){
    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
    localAudioRef.current=stream;
    audioCallWantedRef.current=true;
-   const pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
+   const configuredIceServers=sessionRef.current?.ice_servers?.filter(server=>server&&typeof server.urls==="string"&&server.urls.trim())||[];
+   const pc=new RTCPeerConnection({iceServers:configuredIceServers.length?configuredIceServers:[{urls:"stun:stun.l.google.com:19302"}]});
    pcRef.current=pc;
    for(const track of stream.getTracks()){
     const sender=pc.addTrack(track,stream);
