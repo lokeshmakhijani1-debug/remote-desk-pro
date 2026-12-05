@@ -7,6 +7,7 @@ def test_workflow_library_has_a_dedicated_per_item_play_action():
     assert "runSavedWorkflow(item.id)" in source
     assert '"/api/workflows/"+id+"/run"' in source
     assert "workflow_replay_status" in source
+    assert "setWorkflowMessage(detail)" in source
 
 def test_audio_call_uses_authenticated_viewer_socket_and_cleans_up_tracks():
     source = Path("frontend/src/App.tsx").read_text(encoding="utf-8")
