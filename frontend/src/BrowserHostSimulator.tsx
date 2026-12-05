@@ -66,8 +66,8 @@ export default function BrowserHostSimulator(){
  function handleControl(message:any){
   const kind=String(message.event||"");
   if(kind==="mouse_move"){const point={x:clamp(Number(message.x)||0),y:clamp(Number(message.y)||0)};setCursor(point);pushEvent("mouse move · "+point.x.toFixed(2)+", "+point.y.toFixed(2));captureEvent({event:kind,...point});return;}
-  if(kind==="mouse_down"){const point={x:clamp(Number(message.x??cursorRef.current.x)),y:clamp(Number(message.y??cursorRef.current.y))};setCursor(point);lastDown.current=point;captureEvent({event:kind,...point,button:message.button??0});pushEvent("mouse down");return;}
-  if(kind==="mouse_up"){if(lastDown.current)applyClick(lastDown.current.x,lastDown.current.y);lastDown.current=null;captureEvent({event:kind,button:message.button??0});pushEvent("mouse up");return;}
+  if(kind==="mouse_down"){const point={x:clamp(Number(message.x??cursorRef.current.x)),y:clamp(Number(message.y??cursorRef.current.y))};setCursor(point);lastDown.current=point;applyClick(point.x,point.y);captureEvent({event:kind,...point,button:message.button??0});pushEvent("mouse down");return;}
+  if(kind==="mouse_up"){lastDown.current=null;captureEvent({event:kind,button:message.button??0});pushEvent("mouse up");return;}
   if(kind==="key_down"||kind==="key_up"){const key=String(message.key||"").toLowerCase();captureEvent({event:kind,key});if(kind==="key_down")applyKey(key);pushEvent(kind+" · "+key);return;}
   if(kind==="mouse_scroll"){captureEvent({event:kind,delta_x:message.deltaX||0,delta_y:message.deltaY||0});pushEvent("scroll event");}
  }
