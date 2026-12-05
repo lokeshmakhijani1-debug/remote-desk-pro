@@ -22,7 +22,7 @@ export default function BrowserHostSimulator(){
  const pairRef=useRef<Pair|null>(null),approvedRef=useRef(false),recordingRef=useRef(false),recordingEventsRef=useRef<any[]>([]);
  const cursorRef=useRef(cursor),inputRef=useRef(inputText),focusedRef=useRef(false),clicksRef=useRef(clicks);
  const lastDown=useRef<{x:number;y:number}|null>(null),frameTimer=useRef<number|undefined>(undefined),heartbeatTimer=useRef<number|undefined>(undefined);
- const audioStream=useRef<MediaStream|null>(null),pc=useRef<RTCPeerConnection|null>(null),pendingIce=useRef<RTCIceCandidateInit[]>([]);
+ const audioStream=useRef<MediaStream|null>(null),pc=useRef<RTCPeerConnection|null>(null),pendingIce=useRef<RTCIceCandidateInit[]>([]),iceServers=useRef<RTCIceServer[]>([]),reconnectTimer=useRef<number|undefined>(undefined),manualDisconnect=useRef(false);
  const pushEvent=useCallback((label:string)=>setEvents(current=>[label,...current].slice(0,6)),[]);
  useEffect(()=>{pairRef.current=pair;},[pair]);
  useEffect(()=>{approvedRef.current=approved;},[approved]);
@@ -82,7 +82,7 @@ export default function BrowserHostSimulator(){
  async function acceptAudioOffer(sdp:RTCSessionDescriptionInit){
   try{
    if(!audioStream.current)audioStream.current=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
-   const peer=new RTCPeerConnection({iceServers:[]});pc.current=peer;
+   const peer=new RTCPeerConnection({iceServers:iceServers.current.length?iceServers.current:[{urls:"stun:stun.l.google.com:19302"}]});pc.current=peer;
    for(const track of audioStream.current.getAudioTracks())peer.addTrack(track,audioStream.current);
    peer.onicecandidate=event=>{if(event.candidate)send({type:"audio_call_ice",candidate:event.candidate});};
    peer.onconnectionstatechange=()=>setAudioActive(peer.connectionState==="connected");
@@ -131,7 +131,7 @@ export default function BrowserHostSimulator(){
   pushEvent("workflow exported · "+steps.length+" safe steps");
  }
  function onHostMessage(message:any){
-  if(message.type==="connected"){setStatus("Host online · waiting for Phone 2");send({type:"host_heartbeat"});return;}
+  if(message.type==="connected"){iceServers.current=Array.isArray(message.ice_servers)?message.ice_servers.filter((item:any)=>item&&typeof item.urls==="string") as RTCIceServer[]:[];setStatus("Host online · waiting for Phone 2");send({type:"host_heartbeat"});return;}
   if(message.type==="viewer_joined"){setApproved(true);approvedRef.current=true;send({type:"host_approved"});setStatus("Phone 2 connected · host approved");pushEvent("viewer approved");return;}
   if(message.type==="viewer_left"){setApproved(false);approvedRef.current=false;setStatus("Host online · waiting for Phone 2");pushEvent("viewer disconnected");return;}
   if(message.type==="control"){handleControl(message);return;}
@@ -154,6 +154,7 @@ export default function BrowserHostSimulator(){
   if(message.type==="audio_call_host_mute"){audioStream.current?.getAudioTracks().forEach(track=>{track.enabled=!Boolean(message.muted);});return;}
  }
  function connectHost(value:Pair){
+  manualDisconnect.current=false;
   const url=wsUrl("/ws/host/"+value.device_id),ws=new WebSocket(url);socket.current=ws;
   ws.onopen=()=>ws.send(JSON.stringify({type:"auth",secret:value.agent_secret}));
   ws.onmessage=event=>{
@@ -161,7 +162,7 @@ export default function BrowserHostSimulator(){
    try{onHostMessage(JSON.parse(event.data));}catch(reason){console.error("Browser Host simulator message failed",reason);}
   };
   ws.onerror=()=>setStatus("Host WebSocket transport error");
-  ws.onclose=()=>{setApproved(false);approvedRef.current=false;if(socket.current===ws)socket.current=null;setStatus("Host disconnected");};
+  ws.onclose=()=>{setApproved(false);approvedRef.current=false;if(socket.current===ws)socket.current=null;if(!manualDisconnect.current&&pairRef.current?.device_id===value.device_id){setStatus("Host connection interrupted · reconnecting");if(reconnectTimer.current)window.clearTimeout(reconnectTimer.current);reconnectTimer.current=window.setTimeout(()=>connectHost(value),2000);}else setStatus("Host disconnected");};
   heartbeatTimer.current=window.setInterval(()=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:"host_heartbeat"}));},15000);
  }
  async function registerHost(){
@@ -172,7 +173,7 @@ export default function BrowserHostSimulator(){
    setPair(value);pairRef.current=value;setStatus("Registering host WebSocket…");connectHost(value);
   }catch(reason){setError(reason instanceof Error?reason.message:"Could not register this phone as a host");}
  }
- function logout(){socket.current?.close(1000,"Host simulator logout");socket.current=null;closeAudio();localStorage.removeItem("rdp-token");setToken("");setUser(null);setPair(null);setApproved(false);}
+ function logout(){manualDisconnect.current=true;if(reconnectTimer.current)window.clearTimeout(reconnectTimer.current);socket.current?.close(1000,"Host simulator logout");socket.current=null;closeAudio();localStorage.removeItem("rdp-token");setToken("");setUser(null);setPair(null);setApproved(false);}
  const draw=useCallback(()=>{
   const target=canvas.current;if(!target)return;
   const ctx=target.getContext("2d");if(!ctx)return;
@@ -203,7 +204,7 @@ export default function BrowserHostSimulator(){
   },180);
   return()=>{if(frameTimer.current)window.clearInterval(frameTimer.current);frameTimer.current=undefined;};
  },[pair]);
- useEffect(()=>()=>{if(frameTimer.current)window.clearInterval(frameTimer.current);if(heartbeatTimer.current)window.clearInterval(heartbeatTimer.current);socket.current?.close(1000,"Browser Host simulator unmounted");closeAudio();},[]);
+ useEffect(()=>()=>{manualDisconnect.current=true;if(reconnectTimer.current)window.clearTimeout(reconnectTimer.current);if(frameTimer.current)window.clearInterval(frameTimer.current);if(heartbeatTimer.current)window.clearInterval(heartbeatTimer.current);socket.current?.close(1000,"Browser Host simulator unmounted");closeAudio();},[]);
  return <main className="browser-host-page">
   <header className="browser-host-header"><div><b>Remote Desk Pro</b><span>Browser Host Simulator</span></div><a href="/">Open Viewer</a></header>
   {!user?<section className="browser-host-auth"><div className="browser-host-card"><div className="browser-host-mark">RDP</div><h1>Phone 1 · Host Mode</h1><p>Sign in with the same account used by Phone 2, then register this phone as a temporary browser host.</p><label>Email<input aria-label="Email" type="email" value={email} onChange={e=>setEmail(e.target.value)} autoComplete="username"/></label><label>Password<input aria-label="Password" type="password" value={password} onChange={e=>setPassword(e.target.value)} autoComplete={register?"new-password":"current-password"}/></label><button className="primary wide" onClick={()=>void authenticate()}>{register?"Create account":"Sign in"}</button><button className="link" onClick={()=>setRegister(value=>!value)}>{register?"Already have an account? Sign in":"Need an account? Register"}</button>{error&&<p className="error">{error}</p>}</div></section>:<section className="browser-host-content">
