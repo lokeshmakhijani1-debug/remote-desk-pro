@@ -84,7 +84,7 @@ try{
  await viewer.getByRole("button",{name:"Convert to Workflow",exact:true}).click();
  await viewer.getByText("Workflow saved successfully",{exact:true}).waitFor({timeout:20000});
  await viewer.getByRole("button",{name:"Close recordings",exact:true}).click();
-
+ await viewer.getByRole("button",{name:"Toggle sidebar",exact:true}).click();
  await viewer.getByRole("button",{name:"Workflow History",exact:true}).click();
  await viewer.getByRole("button",{name:"Refresh workflow library",exact:true}).click();
  await viewer.getByText("Mobile Browser Host workflow",{exact:true}).waitFor({timeout:15000});
