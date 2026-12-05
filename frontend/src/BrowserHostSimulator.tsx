@@ -22,7 +22,7 @@ export default function BrowserHostSimulator(){
  const pairRef=useRef<Pair|null>(null),approvedRef=useRef(false),recordingRef=useRef(false),recordingEventsRef=useRef<any[]>([]);
  const cursorRef=useRef(cursor),inputRef=useRef(inputText),focusedRef=useRef(false),clicksRef=useRef(clicks);
  const lastDown=useRef<{x:number;y:number}|null>(null),frameTimer=useRef<number|undefined>(undefined),heartbeatTimer=useRef<number|undefined>(undefined);
- const audioStream=useRef<MediaStream|null>(null),pc=useRef<RTCPeerConnection|null>(null),pendingIce=useRef<RTCIceCandidateInit[]>([]),iceServers=useRef<RTCIceServer[]>([]),reconnectTimer=useRef<number|undefined>(undefined),manualDisconnect=useRef(false);
+ const audioStream=useRef<MediaStream|null>(null),pc=useRef<RTCPeerConnection|null>(null),remoteAudio=useRef<HTMLAudioElement|null>(null),pendingIce=useRef<RTCIceCandidateInit[]>([]),iceServers=useRef<RTCIceServer[]>([]),reconnectTimer=useRef<number|undefined>(undefined),manualDisconnect=useRef(false);
  const pushEvent=useCallback((label:string)=>setEvents(current=>[label,...current].slice(0,6)),[]);
  useEffect(()=>{pairRef.current=pair;},[pair]);
  useEffect(()=>{approvedRef.current=approved;},[approved]);
@@ -77,13 +77,14 @@ export default function BrowserHostSimulator(){
  }
  function closeAudio(){
   audioStream.current?.getTracks().forEach(track=>track.stop());audioStream.current=null;
-  pc.current?.close();pc.current=null;pendingIce.current=[];setAudioActive(false);setAudioEnabled(false);
+  pc.current?.close();pc.current=null;pendingIce.current=[];if(remoteAudio.current){remoteAudio.current.srcObject=null;remoteAudio.current.remove();remoteAudio.current=null;}setAudioActive(false);setAudioEnabled(false);
  }
  async function acceptAudioOffer(sdp:RTCSessionDescriptionInit){
   try{
    if(!audioStream.current)audioStream.current=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
    const peer=new RTCPeerConnection({iceServers:iceServers.current.length?iceServers.current:[{urls:"stun:stun.l.google.com:19302"}]});pc.current=peer;
    for(const track of audioStream.current.getAudioTracks())peer.addTrack(track,audioStream.current);
+   peer.ontrack=event=>{const stream=event.streams?.[0]||new MediaStream([event.track]);if(!remoteAudio.current){const element=document.createElement("audio");element.autoplay=true;element.setAttribute("playsinline","");document.body.appendChild(element);remoteAudio.current=element;}remoteAudio.current.srcObject=stream;void remoteAudio.current.play().catch(()=>setError("Tap the page once to enable remote audio playback"));};
    peer.onicecandidate=event=>{if(event.candidate)send({type:"audio_call_ice",candidate:event.candidate});};
    peer.onconnectionstatechange=()=>setAudioActive(peer.connectionState==="connected");
    await peer.setRemoteDescription(sdp);
@@ -155,6 +156,7 @@ export default function BrowserHostSimulator(){
  }
  function connectHost(value:Pair){
   manualDisconnect.current=false;
+  if(heartbeatTimer.current)window.clearInterval(heartbeatTimer.current);
   const url=wsUrl("/ws/host/"+value.device_id),ws=new WebSocket(url);socket.current=ws;
   ws.onopen=()=>ws.send(JSON.stringify({type:"auth",secret:value.agent_secret}));
   ws.onmessage=event=>{
@@ -162,7 +164,7 @@ export default function BrowserHostSimulator(){
    try{onHostMessage(JSON.parse(event.data));}catch(reason){console.error("Browser Host simulator message failed",reason);}
   };
   ws.onerror=()=>setStatus("Host WebSocket transport error");
-  ws.onclose=()=>{setApproved(false);approvedRef.current=false;if(socket.current===ws)socket.current=null;if(!manualDisconnect.current&&pairRef.current?.device_id===value.device_id){setStatus("Host connection interrupted · reconnecting");if(reconnectTimer.current)window.clearTimeout(reconnectTimer.current);reconnectTimer.current=window.setTimeout(()=>connectHost(value),2000);}else setStatus("Host disconnected");};
+  ws.onclose=()=>{setApproved(false);approvedRef.current=false;if(heartbeatTimer.current)window.clearInterval(heartbeatTimer.current);if(socket.current===ws)socket.current=null;if(!manualDisconnect.current&&pairRef.current?.device_id===value.device_id){setStatus("Host connection interrupted · reconnecting");if(reconnectTimer.current)window.clearTimeout(reconnectTimer.current);reconnectTimer.current=window.setTimeout(()=>connectHost(value),2000);}else setStatus("Host disconnected");};
   heartbeatTimer.current=window.setInterval(()=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:"host_heartbeat"}));},15000);
  }
  async function registerHost(){
