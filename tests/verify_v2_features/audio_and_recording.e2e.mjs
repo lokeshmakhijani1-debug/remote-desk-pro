@@ -193,6 +193,7 @@ try {
   const expectedSteps = await host.evaluate(() => window.__hostState.convertedSteps);
   assert.ok(expectedSteps.length >= 2, "Control-event recording converted to an empty workflow");
 
+  await viewer.getByRole("button", { name: "Close recordings", exact: true }).click();
   await viewer.getByRole("button", { name: "Workflow History", exact: true }).click();
   await viewer.getByRole("button", { name: "Refresh workflow library", exact: true }).click();
   await viewer.getByText("Headless control recording", { exact: true }).waitFor({ timeout: 10000 });
