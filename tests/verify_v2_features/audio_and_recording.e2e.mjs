@@ -56,10 +56,13 @@ try {
   await host.evaluate(async ({ wsURL, secret }) => {
     const state = window.__hostState = {
       socket: null, pc: null, stream: null, pendingIce: [], controlEvents: [],
-      replay: null, audioClosed: false, recording: false
+      signalsReceived: [], signalsSent: [], replay: null, audioClosed: false, recording: false
     };
     const ws = new WebSocket(wsURL); state.socket = ws;
-    const send = value => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(value)); };
+    const send = value => {
+      if (value.type && value.type.startsWith("audio_call_")) state.signalsSent.push(value.type);
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(value));
+    };
     const closeCall = () => {
       state.stream?.getTracks().forEach(track => track.stop());
       state.stream = null;
@@ -69,6 +72,7 @@ try {
     ws.onopen = () => send({ type: "auth", secret });
     ws.onmessage = async event => {
       const message = JSON.parse(event.data);
+      if (message.type && message.type.startsWith("audio_call_")) state.signalsReceived.push(message.type);
       if (message.type === "connected") state.connected = true;
       if (message.type === "viewer_joined") send({ type: "host_approved" });
       if (message.type === "audio_call_offer") {
@@ -136,7 +140,16 @@ try {
   // Feature A: real Audio Call UI -> authenticated WebSocket relay -> host WebRTC peer.
   await viewer.getByRole("button", { name: "Audio Call", exact: true }).click();
   await host.waitForFunction(() => window.__hostState?.pc?.connectionState === "connected", null, { timeout: 30000 });
+  await host.waitForFunction(() => window.__hostState.signalsReceived.includes("audio_call_offer")
+    && window.__hostState.signalsSent.includes("audio_call_answer"), null, { timeout: 10000 });
   await viewer.waitForTimeout(2500);
+  const signalTrace = await host.evaluate(() => ({
+    received: window.__hostState.signalsReceived, sent: window.__hostState.signalsSent
+  }));
+  assert.ok(signalTrace.received.includes("audio_call_offer"), "Host did not receive the WebRTC offer");
+  assert.ok(signalTrace.sent.includes("audio_call_answer"), "Host did not send the WebRTC answer");
+  assert.ok(signalTrace.received.includes("audio_call_ice") || signalTrace.sent.includes("audio_call_ice"),
+    "No ICE candidates were exchanged through the authenticated signaling relay");
   const hostStats = await host.evaluate(async () => {
     const stats = await window.__hostState.pc.getStats();
     const rows = [...stats.values()];
@@ -192,7 +205,7 @@ try {
   await viewer.getByText(new RegExp("Workflow replayed: " + expectedSteps.length + "/" + expectedSteps.length + " steps")).waitFor({ timeout: 10000 });
   assert.deepEqual(errors, [], "Browser/socket errors: " + errors.join(" | "));
   console.log(JSON.stringify({
-    result: "PASS", featureA: { ice: hostStats.ice, bytesSent: hostStats.sent, bytesReceived: hostStats.received },
+    result: "PASS", featureA: { signaling: signalTrace, ice: hostStats.ice, bytesSent: hostStats.sent, bytesReceived: hostStats.received },
     featureB: { controlEvents: captured, savedSteps: expectedSteps.length, replayedSteps: replay.steps.length }
   }));
 } finally {
