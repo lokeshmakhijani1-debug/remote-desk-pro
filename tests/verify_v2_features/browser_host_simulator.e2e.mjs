@@ -57,7 +57,6 @@ try{
  await host.getByTestId("host-event-log").getByText("bidirectional audio connected",{exact:true}).waitFor({timeout:30000});
  await viewer.getByRole("button",{name:"End Call",exact:true}).waitFor({timeout:20000});
  await viewer.getByRole("button",{name:"End Call",exact:true}).click();
- await host.waitForFunction(()=>!document.querySelector(".browser-host-page")?.textContent?.includes("Audio call connected"),null,{timeout:10000}).catch(()=>{});
 
  // Record safe control actions, while typed text remains live-only and is never persisted.
  await viewer.getByRole("button",{name:"Start Recording",exact:true}).click();
