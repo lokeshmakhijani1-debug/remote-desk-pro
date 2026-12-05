@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chromium } from "../frontend/node_modules/playwright/index.mjs";
+import { chromium } from "../../frontend/node_modules/playwright/index.mjs";
 import { resolve } from "node:path";
 
 const baseURL = process.env.APP_BASE_URL || "http://127.0.0.1:5173";
@@ -166,6 +166,7 @@ try {
   await canvas.focus();
   await viewer.keyboard.press("Enter");
   await viewer.getByRole("button", { name: "Stop Recording", exact: true }).click();
+  await viewer.getByRole("button", { name: "Start Recording", exact: true }).waitFor({ timeout: 10000 });
   await viewer.getByRole("button", { name: "Recordings", exact: true }).click();
   const convert = viewer.getByRole("button", { name: "Convert to Workflow", exact: true });
   await convert.waitFor({ timeout: 10000 });
