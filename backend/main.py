@@ -1176,6 +1176,15 @@ def index():
         return FileResponse(file)
     return {"service":"Remote Desk Pro","docs":"/docs"}
 
+@app.get("/host-simulator", include_in_schema=False)
+@app.get("/host-simulator/", include_in_schema=False)
+def browser_host_simulator():
+    """Serve the SPA entry point for the isolated mobile browser-host route."""
+    frontend_index = Path(__file__).resolve().parent.parent / "frontend" / "dist" / "index.html"
+    if not frontend_index.is_file():
+        raise HTTPException(503, "Frontend build is not available")
+    return FileResponse(frontend_index)
+
 @app.get("/api/download/agent", include_in_schema=False)
 @app.get("/download/agent", include_in_schema=False)
 def download_agent():
