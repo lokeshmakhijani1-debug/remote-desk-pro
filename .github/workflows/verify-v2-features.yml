@@ -9,11 +9,17 @@ on:
   push:
     branches: [feature/v2-bidirectional-automation]
     paths:
+      - "frontend/src/BrowserHostSimulator.tsx"
+      - "frontend/src/BrowserHostSimulator.css"
+      - "frontend/src/main.tsx"
       - "tests/verify_v2_features/**"
       - ".github/workflows/verify-v2-features.yml"
   pull_request:
     branches: [feature/v2-bidirectional-automation]
     paths:
+      - "frontend/src/BrowserHostSimulator.tsx"
+      - "frontend/src/BrowserHostSimulator.css"
+      - "frontend/src/main.tsx"
       - "tests/verify_v2_features/**"
       - ".github/workflows/verify-v2-features.yml"
 permissions:
@@ -83,8 +89,10 @@ jobs:
             cat /tmp/rdp-v2-frontend.log
             exit 1
           fi
-      - name: Verify real Audio Call UI, WebRTC relay and control-event workflow replay
+      - name: Verify Audio Call and Windows-host control-event workflow replay
         run: node tests/verify_v2_features/audio_and_recording.e2e.mjs
+      - name: Verify two mobile phones using Browser Host Simulator
+        run: node tests/verify_v2_features/browser_host_simulator.e2e.mjs
       - name: Verify recorder, conversion, ordered replay and UI contracts
         if: always()
         run: python -m pytest -q -s tests/verify_v2_features
