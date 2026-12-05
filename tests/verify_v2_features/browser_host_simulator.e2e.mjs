@@ -104,7 +104,7 @@ try{
  const textBefore=await host.getByTestId("sim-input").inputValue();
  const textOccurrences=value=>(value.match(/Hello from Phone 2/g)||[]).length;
  const occurrencesBefore=textOccurrences(textBefore);
- const viewerFrameBefore=await remoteCanvas.evaluate(canvas=>{const data=canvas.getContext("2d").getImageData(20,20,Math.min(80,canvas.width-20),Math.min(80,canvas.height-20)).data;return data.reduce((sum,value)=>sum+value,0);});
+ const viewerFrameBefore=await remoteCanvas.evaluate(canvas=>{const data=canvas.getContext("2d").getImageData(70,250,Math.min(760,canvas.width-70),Math.min(230,canvas.height-250)).data;return data.reduce((sum,value)=>sum+value,0);});
  await play.click();
  await host.waitForFunction(value=>Number(document.querySelector('[data-testid="alpha-count"]')?.textContent||0)>value,before,{timeout:20000});
  await host.waitForFunction(value=>Number(document.querySelector('[data-testid="beta-count"]')?.textContent||0)>value,betaBefore,{timeout:20000});
@@ -123,7 +123,7 @@ try{
  assert.ok(textOccurrences(finalState.text)>occurrencesBefore,"Saved workflow did not visibly replay keyboard text");
  assert.match(finalState.log,/replay · move/,"Saved workflow did not visibly replay mouse movement");
  await host.waitForTimeout(500);
- const viewerFrameAfter=await remoteCanvas.evaluate(canvas=>{const data=canvas.getContext("2d").getImageData(20,20,Math.min(80,canvas.width-20),Math.min(80,canvas.height-20)).data;return data.reduce((sum,value)=>sum+value,0);});
+ const viewerFrameAfter=await remoteCanvas.evaluate(canvas=>{const data=canvas.getContext("2d").getImageData(70,250,Math.min(760,canvas.width-70),Math.min(230,canvas.height-250)).data;return data.reduce((sum,value)=>sum+value,0);});
  assert.notEqual(viewerFrameAfter,viewerFrameBefore,"Updated simulator screen was not streamed back to Phone 2");
  assert.deepEqual(errors,[],"Browser errors: "+errors.join(" | "));
  console.log(JSON.stringify({result:"PASS",hostDevice:deviceId,viewports:{host:"390x844",viewer:"390x844"},liveText:"Hello from Phone 2",alphaClicks:finalState.alpha,betaClicks:finalState.beta,replayVisible:true,cursor:finalState.cursor,workflowKeyboardReplay:"text"}));
