@@ -58,7 +58,7 @@ try{
  await viewer.getByRole("button",{name:"End Call",exact:true}).waitFor({timeout:20000});
  await viewer.getByRole("button",{name:"End Call",exact:true}).click();
 
- // Record safe control actions, while typed text remains live-only and is never persisted.
+ // Record sandbox actions; typed text in this isolated test target is included for visible replay.
  await viewer.getByRole("button",{name:"Start Recording",exact:true}).click();
  await viewer.getByRole("button",{name:"Stop Recording",exact:true}).waitFor({timeout:10000});
  await viewer.getByRole("button",{name:"Control",exact:true}).click();
