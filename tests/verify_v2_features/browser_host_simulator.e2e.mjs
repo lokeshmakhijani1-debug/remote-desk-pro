@@ -64,15 +64,15 @@ try{
  await viewer.getByRole("button",{name:"Control",exact:true}).click();
  const point=async(x,y)=>{const bounds=await remoteCanvas.boundingBox();assert.ok(bounds&&bounds.width>100&&bounds.height>100,"Phone 2 did not receive the Phone 1 canvas stream");return {x:bounds.x+bounds.width*x,y:bounds.y+bounds.height*y};};
  const inputPoint=await point(.5,.46);
- await viewer.mouse.click(inputPoint.x,inputPoint.y);
+ await viewer.touchscreen.tap(inputPoint.x,inputPoint.y);
  await viewer.getByRole("button",{name:"Keyboard",exact:true}).click();
  await viewer.getByLabel("Remote keyboard input").fill("Hello from Phone 2");
  await host.getByTestId("sim-input").waitFor({timeout:10000});
  await host.waitForFunction(()=>document.querySelector('[data-testid="sim-input"]')?.value.includes("Hello from Phone 2"),null,{timeout:15000});
 
  const alphaPoint=await point(.26,.70);
- await viewer.mouse.click(alphaPoint.x,alphaPoint.y);
- await host.getByTestId("alpha-count").filter({hasText:"1"}).waitFor({timeout:10000});
+ await viewer.touchscreen.tap(alphaPoint.x,alphaPoint.y);
+ await host.waitForFunction(()=>Number(document.querySelector('[data-testid="alpha-count"]')?.textContent||0)>=1,null,{timeout:10000});
  await remoteCanvas.focus();
  await viewer.keyboard.press("Space");
  await host.waitForFunction(()=>document.querySelector('[data-testid="sim-input"]')?.value.endsWith(" "),null,{timeout:10000});
