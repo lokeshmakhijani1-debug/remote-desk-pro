@@ -38,8 +38,10 @@ try {
  await page.waitForTimeout(4000);
  const stop=page.getByRole("button",{name:stopLabel,exact:true});
  assert.ok(await stop.count(),`Recording stop button missing: ${stopLabel}`);
+ const uploadRequest=page.waitForRequest(request=>request.url().includes(uploadPath)&&request.method()==="POST",{timeout:15000}).catch(()=>null);
  await stop.click();
- await page.waitForTimeout(1500);
+ await uploadRequest;
+ await page.waitForTimeout(250);
  assert.ok(uploads.length>0,`No audio upload observed at ${uploadPath}`);
  const upload=uploads.at(-1);
  assert.ok(upload.size>5000,`Audio upload too small: ${upload.size} bytes`);
