@@ -14,7 +14,7 @@ const api = async (path, options = {}) => {
   assert.ok(response.ok, (options.method || "GET") + " " + path + ": HTTP " + response.status + " " + JSON.stringify(body));
   return body;
 };
-const unique = "v2-e2e-" + Date.now() + "-" + Math.random().toString(16).slice(2) + "@example.test";
+const unique = "v2-e2e-" + Date.now() + "-" + Math.random().toString(16).slice(2) + "@example.com";
 const password = "V2-Audio-Workflow-Test-Password-2026!";
 let auth;
 if (process.env.RDP_TEST_EMAIL && process.env.RDP_TEST_PASSWORD) {
