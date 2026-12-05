@@ -85,7 +85,7 @@ try{
  await viewer.getByText("Workflow saved successfully",{exact:true}).waitFor({timeout:20000});
  await viewer.getByRole("button",{name:"Close recordings",exact:true}).click();
  await viewer.getByRole("button",{name:"Dismiss saved recording banner",exact:true}).click();
- const mobileWorkflowTab=viewer.getByRole("button",{name:"Workflow History",exact:true});
+ const mobileWorkflowTab=viewer.getByRole("navigation",{name:"Mobile workspace navigation",exact:true}).getByRole("button",{name:"Workflow History",exact:true});
  await mobileWorkflowTab.waitFor({state:"visible",timeout:10000});
  await mobileWorkflowTab.scrollIntoViewIfNeeded();
  const workflowTabBox=await mobileWorkflowTab.boundingBox();
