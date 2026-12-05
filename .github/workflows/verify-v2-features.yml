@@ -68,6 +68,8 @@ jobs:
             export APP_SECRET_KEY=ci-only-v2-feature-test-secret-change-me
             export APP_ENV=development
             export DATABASE_URL=sqlite:////tmp/rdp-v2-feature-test.db
+            export CORS_ORIGINS=http://127.0.0.1:5173
+            echo "CORS_ORIGINS=http://127.0.0.1:5173" >> "$GITHUB_ENV"
             nohup python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 > /tmp/rdp-v2-backend.log 2>&1 &
             nohup npm --prefix frontend run dev -- --config ../tests/verify_v2_features/vite.config.mjs > /tmp/rdp-v2-frontend.log 2>&1 &
             for i in $(seq 1 60); do
