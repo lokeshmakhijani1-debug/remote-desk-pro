@@ -49,14 +49,21 @@ try {
     page.on("console", message => { if (message.type() === "error") errors.push("console: " + message.text()); });
     page.on("websocket", socket => socket.on("socketerror", error => errors.push("websocket: " + socket.url() + " " + error)));
   }
-  await viewer.addInitScript(value => localStorage.setItem("rdp-token", value), token);
+  await viewer.addInitScript(value => {
+    localStorage.setItem("rdp-token", value);
+    const NativePeer = window.RTCPeerConnection; window.__rdpPeers = [];
+    function TrackedPeer(...args) { const peer = new NativePeer(...args); window.__rdpPeers.push(peer); return peer; }
+    TrackedPeer.prototype = NativePeer.prototype; Object.setPrototypeOf(TrackedPeer, NativePeer);
+    window.RTCPeerConnection = TrackedPeer;
+  }, token);
   await Promise.all([viewer.goto(baseURL), host.goto(baseURL)]);
   await host.setContent("<!doctype html><title>V2 host peer harness</title><body>Host peer connected</body>");
 
   await host.evaluate(async ({ wsURL, secret }) => {
     const state = window.__hostState = {
       socket: null, pc: null, stream: null, pendingIce: [], controlEvents: [],
-      signalsReceived: [], signalsSent: [], replay: null, audioClosed: false, recording: false
+      signalsReceived: [], signalsSent: [], replay: null, audioClosed: false, recording: false,
+      localTrackIds: [], remoteTrackIds: []
     };
     const ws = new WebSocket(wsURL); state.socket = ws;
     const send = value => {
@@ -80,6 +87,8 @@ try {
           const pc = new RTCPeerConnection({ iceServers: [] }); state.pc = pc;
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
           state.stream = stream;
+          state.localTrackIds = stream.getAudioTracks().map(track => track.id);
+          pc.ontrack = event => { state.remoteTrackIds.push(...(event.streams?.[0]?.getAudioTracks() || [event.track]).map(track => track.id)); };
           for (const track of stream.getAudioTracks()) pc.addTrack(track, stream);
           pc.onicecandidate = e => { if (e.candidate) send({ type: "audio_call_ice", candidate: e.candidate }); };
           await pc.setRemoteDescription(message.sdp);
@@ -162,6 +171,25 @@ try {
   });
   assert.ok(["connected", "completed"].includes(hostStats.ice), "Host ICE state: " + hostStats.ice);
   assert.ok(hostStats.sent > 0 && hostStats.received > 0, "Host audio RTP counters were zero: " + JSON.stringify(hostStats));
+  const viewerStats = await viewer.evaluate(async () => {
+    const pc = window.__rdpPeers?.[0]; if (!pc) throw new Error("Viewer WebRTC peer was not created");
+    const rows = [...(await pc.getStats()).values()];
+    const localIds = pc.getSenders().map(sender => sender.track?.id).filter(Boolean);
+    const remoteIds = pc.getReceivers().map(receiver => receiver.track?.id).filter(Boolean);
+    const playableTrackIds = [...document.querySelectorAll("audio")].flatMap(audio => audio.srcObject?.getTracks?.().map(track => track.id) || []);
+    return {ice:pc.iceConnectionState,
+      sent:Math.max(0,...rows.filter(x=>x.type==="outbound-rtp"&&(x.kind==="audio"||x.mediaType==="audio")).map(x=>x.bytesSent||0)),
+      received:Math.max(0,...rows.filter(x=>x.type==="inbound-rtp"&&(x.kind==="audio"||x.mediaType==="audio")).map(x=>x.bytesReceived||0)),
+      localIds,remoteIds,playableTrackIds};
+  });
+  assert.ok(viewerStats.sent>0&&viewerStats.received>0,"Viewer must transmit and receive audio RTP: "+JSON.stringify(viewerStats));
+  assert.ok(viewerStats.localIds.length>0&&viewerStats.remoteIds.length>0,"Both viewer audio directions must have tracks");
+  assert.equal(viewerStats.localIds.some(id=>viewerStats.remoteIds.includes(id)),false,"Viewer local microphone track was reflected as remote audio");
+  assert.equal(viewerStats.localIds.some(id=>viewerStats.playableTrackIds.includes(id)),false,"Viewer local microphone track was attached to a playable audio element");
+  assert.ok(viewerStats.remoteIds.some(id=>viewerStats.playableTrackIds.includes(id)),"Only remote viewer audio should be playable");
+  const hostTrackIds=await host.evaluate(()=>({local:window.__hostState.localTrackIds,remote:window.__hostState.remoteTrackIds}));
+  assert.ok(hostTrackIds.local.length>0&&hostTrackIds.remote.length>0,"Host must capture and receive audio tracks");
+  assert.equal(hostTrackIds.local.some(id=>hostTrackIds.remote.includes(id)),false,"Host local microphone track was reflected as remote audio");
   await viewer.getByRole("button", { name: "End Call", exact: true }).click();
   await host.waitForFunction(() => window.__hostState.audioClosed === true, null, { timeout: 15000 });
   assert.equal(await host.evaluate(() => window.__hostState.pc), null);
@@ -207,6 +235,8 @@ try {
   assert.deepEqual(errors, [], "Browser/socket errors: " + errors.join(" | "));
   console.log(JSON.stringify({
     result: "PASS", featureA: { signaling: signalTrace, ice: hostStats.ice, bytesSent: hostStats.sent, bytesReceived: hostStats.received },
+    viewerAudio: { ice: viewerStats.ice, bytesSent: viewerStats.sent, bytesReceived: viewerStats.received },
+    hostAudioTrackDirection: { localTrackCount: hostTrackIds.local.length, remoteTrackCount: hostTrackIds.remote.length },
     featureB: { controlEvents: captured, savedSteps: expectedSteps.length, replayedSteps: replay.steps.length }
   }));
 } finally {

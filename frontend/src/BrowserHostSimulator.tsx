@@ -45,14 +45,15 @@ export default function BrowserHostSimulator(){
  function captureEvent(message:any){
   if(recordingRef.current){const next=[...recordingEventsRef.current,message].slice(-1000);recordingEventsRef.current=next;setRecordingEvents(next);}
  }
- function appendText(value:string){
+ function appendText(value:string,recordText=true){
   if(!value)return;
   setInputText(current=>(current+value).slice(0,2000));setInputFocused(true);
+  if(recordText)captureEvent({event:"text",text:value.slice(0,512)});
   pushEvent("keyboard text · "+value.slice(0,32));
  }
  function applyKey(keyValue:string){
   const key=String(keyValue||"").toLowerCase();
-  if(key==="space"){appendText(" ");return;}
+  if(key==="space"){appendText(" ",false);return;}
   if(key==="backspace"||key==="delete"){setInputText(current=>current.slice(0,-1));setInputFocused(true);pushEvent("keyboard · "+key);return;}
   if(key==="enter"){pushEvent("keyboard · enter");return;}
   if(key==="tab"){setInputFocused(true);pushEvent("keyboard · tab");}
@@ -71,8 +72,14 @@ export default function BrowserHostSimulator(){
   if(kind==="key_down"||kind==="key_up"){const key=String(message.key||"").toLowerCase();captureEvent({event:kind,key});if(kind==="key_down")applyKey(key);pushEvent(kind+" · "+key);return;}
   if(kind==="mouse_scroll"){captureEvent({event:kind,delta_x:message.deltaX||0,delta_y:message.deltaY||0});pushEvent("scroll event");}
  }
+ function prepareRemoteAudioPlayback(){
+  let element=remoteAudio.current;
+  if(!element){element=document.createElement("audio");element.autoplay=true;element.playsInline=true;element.setAttribute("playsinline","");element.muted=true;element.volume=0;element.srcObject=new MediaStream();document.body.appendChild(element);remoteAudio.current=element;}
+  void element.play().catch(()=>{});
+ }
  async function enableMicrophone(){
-  try{audioStream.current=await navigator.mediaDevices.getUserMedia({audio:true,video:false});setAudioEnabled(true);setStatus("Host microphone enabled");}
+  prepareRemoteAudioPlayback();
+  try{audioStream.current=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});setAudioEnabled(true);setStatus("Host microphone enabled");}
   catch(reason){setError(reason instanceof Error?reason.message:"Microphone permission was denied");}
  }
  function closeAudio(){
@@ -84,7 +91,7 @@ export default function BrowserHostSimulator(){
    if(!audioStream.current)audioStream.current=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
    const peer=new RTCPeerConnection({iceServers:iceServers.current.length?iceServers.current:[{urls:"stun:stun.l.google.com:19302"}]});pc.current=peer;
    for(const track of audioStream.current.getAudioTracks())peer.addTrack(track,audioStream.current);
-   peer.ontrack=event=>{const stream=event.streams?.[0]||new MediaStream([event.track]);if(!remoteAudio.current){const element=document.createElement("audio");element.autoplay=true;element.setAttribute("playsinline","");document.body.appendChild(element);remoteAudio.current=element;}remoteAudio.current.srcObject=stream;void remoteAudio.current.play().catch(()=>setError("Tap the page once to enable remote audio playback"));};
+   peer.ontrack=event=>{const stream=event.streams?.[0];if(!stream)return;const element=remoteAudio.current||(()=>{const audio=document.createElement("audio");audio.autoplay=true;audio.playsInline=true;audio.setAttribute("playsinline","");document.body.appendChild(audio);remoteAudio.current=audio;return audio;})();element.srcObject=stream;element.muted=false;element.volume=1;void element.play().catch(()=>setError("Tap Enable Host Microphone to unlock remote audio playback"));};
    peer.onicecandidate=event=>{if(event.candidate)send({type:"audio_call_ice",candidate:event.candidate});};
    peer.onconnectionstatechange=()=>setAudioActive(peer.connectionState==="connected");
    await peer.setRemoteDescription(sdp);
@@ -99,8 +106,12 @@ export default function BrowserHostSimulator(){
   let completed=0;
   for(const step of steps){
    await wait(Math.max(0,Math.min(3000,Number(step.delay_ms)||0)));
-   if(step.action==="mouse_down"&&typeof step.x==="number"&&typeof step.y==="number"){
+   if(step.action==="mouse_move"&&typeof step.x==="number"&&typeof step.y==="number"){
+    const point={x:clamp(step.x),y:clamp(step.y)};setCursor(point);pushEvent("replay · move "+point.x.toFixed(2)+", "+point.y.toFixed(2));
+   }else if(step.action==="mouse_down"&&typeof step.x==="number"&&typeof step.y==="number"){
     const point={x:clamp(step.x),y:clamp(step.y)};setCursor(point);applyClick(point.x,point.y);pushEvent("replay · click "+(completed+1));
+   }else if(step.action==="text"&&typeof step.text==="string"){
+    appendText(step.text,false);pushEvent("replay · text "+step.text.slice(0,24));
    }else if(step.action==="key_down"&&SAFE_KEYS.has(String(step.key||""))){
     applyKey(String(step.key));pushEvent("replay · key "+String(step.key));
    }else if(step.action==="key_up"){pushEvent("replay · key release "+String(step.key||""));}
@@ -115,8 +126,12 @@ export default function BrowserHostSimulator(){
   const source=recordingEventsRef.current;
   const steps:Step[]=[];
   for(const item of source){
-   if(item.event==="mouse_down"&&typeof item.x==="number"&&typeof item.y==="number"){
+   if(item.event==="mouse_move"&&typeof item.x==="number"&&typeof item.y==="number"){
+    steps.push({action:"mouse_move",delay_ms:0,x:clamp(item.x),y:clamp(item.y)});
+   }else if(item.event==="mouse_down"&&typeof item.x==="number"&&typeof item.y==="number"){
     steps.push({action:"mouse_down",delay_ms:0,x:clamp(item.x),y:clamp(item.y),coordinate_mode:"screen",button:"left"});
+   }else if(item.event==="text"&&typeof item.text==="string"&&item.text.length>0){
+    steps.push({action:"text",text:item.text.slice(0,512),delay_ms:0});
    }else if((item.event==="key_down"||item.event==="key_up")&&SAFE_KEYS.has(String(item.key||"").toLowerCase())){
     steps.push({action:item.event,key:String(item.key).toLowerCase(),delay_ms:0});
    }else if(item.event==="mouse_scroll"){
@@ -124,7 +139,7 @@ export default function BrowserHostSimulator(){
    }
   }
   if(!steps.length){send({type:"workflow_convert_error",detail:"No replay-safe pointer or keyboard actions were recorded."});return;}
-  const workflow={schema_version:1,coordinate_space:"normalized_0_to_1",name:"Mobile Browser Host workflow",tags:["browser-host","control-events"],notes:"Generated by the isolated Browser Host Simulator. Typed text is intentionally excluded from saved workflows.",steps,privacy:{typed_text_recorded:false,clipboard_recorded:false,local_only:true}};
+  const workflow={schema_version:1,coordinate_space:"normalized_0_to_1",name:"Mobile Browser Host workflow",tags:["browser-host","control-events"],notes:"Generated by the isolated Browser Host Simulator. Text entered in this test sandbox is included so it can be replayed; clipboard data and credentials are not captured.",steps,privacy:{typed_text_recorded:steps.some(step=>step.action==="text"),clipboard_recorded:false,local_only:true}};
   const raw=JSON.stringify(workflow),bytes=new TextEncoder().encode(raw),exportId=crypto.randomUUID().replace(/-/g,"").slice(0,24);
   send({type:"workflow_export_start",export_id:exportId,filename:"workflow_"+new Date().toISOString().replace(/[-:.]/g,"").replace("T","T").replace("Z","Z")+".json",total_bytes:bytes.length});
   for(let offset=0;offset<raw.length;offset+=12000)send({type:"workflow_export_chunk",export_id:exportId,data:raw.slice(offset,offset+12000)});

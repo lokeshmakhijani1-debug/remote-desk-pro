@@ -320,8 +320,10 @@ def audit_logs(authorization: str | None = Header(default=None), db: Session = D
     return [{"action":r.action,"user_id":r.user_id,"device_id":r.device_id,"detail":r.detail,"at":r.created_at.isoformat()} for r in rows]
 
 
-def _validate_workflow_steps(steps: list[dict[str, Any]]) -> None:
+def _validate_workflow_steps(steps: list[dict[str, Any]], allow_browser_host_actions: bool = False) -> None:
     allowed_actions = {"mouse_down", "key_down", "key_up", "mouse_scroll", "clear_input", "checkpoint"}
+    if allow_browser_host_actions:
+        allowed_actions.update({"mouse_move", "text"})
     safe_keys = {"ctrl", "alt", "shift", "win", "enter", "tab", "esc", "backspace",
                  "delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "space"}
     for step in steps:
@@ -331,12 +333,16 @@ def _validate_workflow_steps(steps: list[dict[str, Any]]) -> None:
         if type(delay) is not int or not 0 <= delay <= 30000:
             raise HTTPException(422, "Workflow delay must be an integer between 0 and 30000 ms")
         action = step["action"]
-        if action == "mouse_down":
+        if action in {"mouse_down", "mouse_move"}:
             x, y = step.get("x"), step.get("y")
             if not isinstance(x, (int, float)) or not isinstance(y, (int, float)) or not (math.isfinite(x) and math.isfinite(y) and 0 <= x <= 1 and 0 <= y <= 1):
                 raise HTTPException(422, "Workflow pointer coordinates must be normalized")
-            if step.get("button", "left") not in {"left", "middle", "right"}:
+            if action == "mouse_down" and step.get("button", "left") not in {"left", "middle", "right"}:
                 raise HTTPException(422, "Workflow mouse button is invalid")
+        elif action == "text":
+            value = step.get("text")
+            if not isinstance(value, str) or not 0 < len(value) <= 512:
+                raise HTTPException(422, "Browser Host text steps must contain 1 to 512 characters")
         elif action in {"key_down", "key_up"} and step.get("key") not in safe_keys:
             raise HTTPException(422, "Printable or unsupported keyboard keys are not permitted in workflows")
         elif action == "mouse_scroll":
@@ -367,7 +373,7 @@ def _private_workflow_payload(source: dict[str, Any]) -> dict[str, Any]:
     if len(encoded.encode("utf-8")) > 2_000_000:
         raise HTTPException(413, "Workflow exceeds the 2 MB limit")
     forbidden = {"typed_text", "clipboard", "password", "secret", "input_value"}
-    allowed_actions = {"mouse_down", "key_down", "key_up", "mouse_scroll", "clear_input", "checkpoint"}
+    browser_host_workflow = isinstance(source.get("tags"), list) and "browser-host" in source["tags"]
     def inspect(value):
         if isinstance(value, dict):
             for key, item in value.items():
@@ -377,13 +383,13 @@ def _private_workflow_payload(source: dict[str, Any]) -> dict[str, Any]:
         elif isinstance(value, list):
             for item in value: inspect(item)
     inspect(source)
-    _validate_workflow_steps(steps)
+    _validate_workflow_steps(steps, allow_browser_host_actions=browser_host_workflow)
     clean = json.loads(encoded)
     clean["name"] = " ".join(str(clean.get("name") or "Untitled workflow").split())[:120] or "Untitled workflow"
     clean["tags"] = [str(tag).strip()[:32] for tag in clean.get("tags", [])[:12] if str(tag).strip()] if isinstance(clean.get("tags"), list) else []
     clean["notes"] = str(clean.get("notes") or "").strip()[:1000]
     clean["is_public"] = False
-    clean["privacy"] = {"typed_text_recorded": False, "clipboard_recorded": False, "local_only": True}
+    clean["privacy"] = {"typed_text_recorded": browser_host_workflow and any(step.get("action") == "text" for step in steps), "clipboard_recorded": False, "local_only": True}
     return clean
 
 

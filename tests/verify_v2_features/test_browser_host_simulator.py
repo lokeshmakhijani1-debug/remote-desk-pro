@@ -26,11 +26,14 @@ def test_browser_host_simulator_supports_control_audio_and_workflow_replay():
         'message.type==="audio_call_offer"',
         'message.type==="audio_call_ice"',
         'message.type==="workflow_run"',
+        'step.action==="mouse_move"',
+        'step.action==="text"',
         'type:"workflow_replay_status"',
         'type:"workflow_export_start"',
         'data-testid="sim-input"',
         'data-testid="alpha-count"',
     ):
         assert contract in component
-    # Typed values remain transient and are not added to exported workflow steps.
-    assert "Typed text is intentionally excluded" in component
+    # Only text typed into the isolated browser sandbox is saved for visible replay.
+    assert 'captureEvent({event:"text",text:value.slice(0,512)})' in component
+    assert 'typed_text_recorded:steps.some(step=>step.action==="text")' in component

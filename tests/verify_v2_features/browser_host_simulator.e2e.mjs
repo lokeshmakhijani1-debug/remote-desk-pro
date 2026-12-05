@@ -68,7 +68,9 @@ try{
  await viewer.touchscreen.tap(inputPoint.x,inputPoint.y);
  const alphaPoint=await point(.26,.70);
  await viewer.touchscreen.tap(alphaPoint.x,alphaPoint.y);
- await host.waitForFunction(()=>Number(document.querySelector('[data-testid="alpha-count"]')?.textContent||0)>=1,null,{timeout:10000});
+ const betaPoint=await point(.68,.70);
+ await viewer.touchscreen.tap(betaPoint.x,betaPoint.y);
+ await host.waitForFunction(()=>Number(document.querySelector('[data-testid="alpha-count"]')?.textContent||0)>=1&&Number(document.querySelector('[data-testid="beta-count"]')?.textContent||0)>=1,null,{timeout:10000});
  await viewer.getByRole("button",{name:"Keyboard",exact:true}).click();
  await viewer.getByLabel("Remote keyboard input").fill("Hello from Phone 2");
  await host.getByTestId("sim-input").waitFor({timeout:10000});
@@ -98,22 +100,33 @@ try{
  const play=viewer.getByRole("button",{name:"Play workflow",exact:true});
  await play.waitFor({timeout:10000});
  const before=Number(await host.getByTestId("alpha-count").innerText());
+ const betaBefore=Number(await host.getByTestId("beta-count").innerText());
  const textBefore=await host.getByTestId("sim-input").inputValue();
+ const textOccurrences=value=>(value.match(/Hello from Phone 2/g)||[]).length;
+ const occurrencesBefore=textOccurrences(textBefore);
+ const viewerFrameBefore=await remoteCanvas.evaluate(canvas=>{const data=canvas.getContext("2d").getImageData(20,20,Math.min(80,canvas.width-20),Math.min(80,canvas.height-20)).data;return data.reduce((sum,value)=>sum+value,0);});
  await play.click();
  await host.waitForFunction(value=>Number(document.querySelector('[data-testid="alpha-count"]')?.textContent||0)>value,before,{timeout:20000});
- await host.waitForFunction(value=>(document.querySelector('[data-testid="sim-input"]')?.value||"").length>value,textBefore.length,{timeout:20000});
+ await host.waitForFunction(value=>Number(document.querySelector('[data-testid="beta-count"]')?.textContent||0)>value,betaBefore,{timeout:20000});
+ await host.waitForFunction(value=>{const text=document.querySelector('[data-testid="sim-input"]')?.value||"";return (text.match(/Hello from Phone 2/g)||[]).length>value;},occurrencesBefore,{timeout:20000});
  await viewer.getByText(/Browser Host replay complete:/).waitFor({timeout:15000});
  const finalState=await host.evaluate(()=>({
   text:document.querySelector('[data-testid="sim-input"]')?.value||"",
   alpha:Number(document.querySelector('[data-testid="alpha-count"]')?.textContent||0),
+  beta:Number(document.querySelector('[data-testid="beta-count"]')?.textContent||0),
   cursor:document.querySelector('[data-testid="host-cursor"]')?.textContent||"",
   log:document.querySelector('[data-testid="host-event-log"]')?.innerText||""
  }));
  assert.ok(finalState.text.includes("Hello from Phone 2"),"Phone 1 did not receive live keyboard text");
- assert.ok(finalState.alpha>before,"Saved workflow did not visibly replay the button click");
- assert.match(finalState.log,/replay · key space/,"Saved workflow did not replay its safe keyboard step");
+ assert.ok(finalState.alpha>before,"Saved workflow did not visibly replay Action Alpha");
+ assert.ok(finalState.beta>betaBefore,"Saved workflow did not visibly replay Action Beta");
+ assert.ok(textOccurrences(finalState.text)>occurrencesBefore,"Saved workflow did not visibly replay keyboard text");
+ assert.match(finalState.log,/replay · move/,"Saved workflow did not visibly replay mouse movement");
+ await host.waitForTimeout(500);
+ const viewerFrameAfter=await remoteCanvas.evaluate(canvas=>{const data=canvas.getContext("2d").getImageData(20,20,Math.min(80,canvas.width-20),Math.min(80,canvas.height-20)).data;return data.reduce((sum,value)=>sum+value,0);});
+ assert.notEqual(viewerFrameAfter,viewerFrameBefore,"Updated simulator screen was not streamed back to Phone 2");
  assert.deepEqual(errors,[],"Browser errors: "+errors.join(" | "));
- console.log(JSON.stringify({result:"PASS",hostDevice:deviceId,viewports:{host:"390x844",viewer:"390x844"},liveText:"Hello from Phone 2",buttonClicks:finalState.alpha,replayVisible:true,cursor:finalState.cursor,workflowKeyboardReplay:"space"}));
+ console.log(JSON.stringify({result:"PASS",hostDevice:deviceId,viewports:{host:"390x844",viewer:"390x844"},liveText:"Hello from Phone 2",alphaClicks:finalState.alpha,betaClicks:finalState.beta,replayVisible:true,cursor:finalState.cursor,workflowKeyboardReplay:"text"}));
 }finally{
  await hostContext?.close();await viewerContext?.close();await browser.close();
 }

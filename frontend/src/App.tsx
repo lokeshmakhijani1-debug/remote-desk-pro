@@ -48,7 +48,19 @@ export default function App(){
  const [dockOpen,setDockOpen]=useState(false),[audioCallActive,setAudioCallActive]=useState(false),[micMuted,setMicMuted]=useState(false),[hostMicMuted,setHostMicMuted]=useState(false);
  const pcRef=useRef<RTCPeerConnection|null>(null),localAudioRef=useRef<MediaStream|null>(null),remoteAudioElRef=useRef<HTMLAudioElement|null>(null),pendingAudioIceRef=useRef<RTCIceCandidateInit[]>([]),audioCallWantedRef=useRef(false);
  const [recordingSeconds,setRecordingSeconds]=useState(0),[recordingSettingsOpen,setRecordingSettingsOpen]=useState(false),[recordingMaxMinutes,setRecordingMaxMinutes]=useState(()=>{try{return Math.max(1,Math.min(240,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").maxMinutes)||30));}catch{return 30;}}),[recordingRetention,setRecordingRetention]=useState(()=>{try{return Math.max(1,Math.min(100,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").retention)||5));}catch{return 5;}}),[recordingStorageMb,setRecordingStorageMb]=useState(()=>{try{return Math.max(100,Math.min(20480,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").storageMb)||1024));}catch{return 1024;}}),[dockOffset,setDockOffset]=useState({x:0,y:0});
+ function prepareRemoteAudioPlayback(){
+  let element=remoteAudioElRef.current;
+  if(!element){element=document.createElement("audio");element.autoplay=true;element.playsInline=true;element.setAttribute("playsinline","");element.muted=true;element.volume=0;element.srcObject=new MediaStream();document.body.appendChild(element);remoteAudioElRef.current=element;}
+  void element.play().catch(()=>{});
+  return element;
+ }
+ function attachRemoteAudio(event:RTCTrackEvent){
+  const remoteStream=event.streams?.[0];if(!remoteStream)return;
+  const element=remoteAudioElRef.current||prepareRemoteAudioPlayback();element.srcObject=remoteStream;element.muted=false;element.volume=1;
+  void element.play().catch(()=>setToast("Tap the page once to enable remote audio playback."));
+ }
  async function startAudioCall(){
+  prepareRemoteAudioPlayback();
   const ws=socket.current;
   const activeSession=sessionRef.current;
   // Audio signaling reuses the already-authenticated viewer WebSocket. It must never
@@ -57,7 +69,7 @@ export default function App(){
    setToast("Wait until the Windows host approves this authenticated session before starting audio. No second password is required.");return;
   }
   try{
-   const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{ideal:true},noiseSuppression:{ideal:true},autoGainControl:{ideal:true},channelCount:{ideal:1},sampleRate:{ideal:48000}},video:false});
+   const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
    localAudioRef.current=stream;
    audioCallWantedRef.current=true;
    const configuredIceServers=sessionRef.current?.ice_servers?.filter(server=>server&&typeof server.urls==="string"&&server.urls.trim())||[];
@@ -73,18 +85,7 @@ export default function App(){
      }
     }
    }
-   pc.ontrack=event=>{
-    const remoteStream=event.streams?.[0]||new MediaStream([event.track]);
-    if(!remoteAudioElRef.current){
-     const element=document.createElement("audio");
-     element.autoplay=true;element.setAttribute("playsinline","");element.muted=false;
-     document.body.appendChild(element);
-     remoteAudioElRef.current=element;
-    }
-    // Attach only the remote WebRTC stream; never attach local getUserMedia audio.
-    remoteAudioElRef.current.srcObject=remoteStream;
-    void remoteAudioElRef.current.play().catch(()=>setToast("Tap the page once to enable remote audio playback."));
-   };
+   pc.ontrack=attachRemoteAudio; // Only remote peer audio is attached to the playable element.
    pc.onicecandidate=event=>{
     if(event.candidate&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:"audio_call_ice",candidate:event.candidate}));
    };
@@ -151,18 +152,14 @@ export default function App(){
       localAudioRef.current?.getTracks().forEach(track=>track.stop());localAudioRef.current=null;
       pcRef.current?.close();pcRef.current=null;pendingAudioIceRef.current=[];
       if(remoteAudioElRef.current){remoteAudioElRef.current.srcObject=null;remoteAudioElRef.current.remove();remoteAudioElRef.current=null;}
+      prepareRemoteAudioPlayback();
       const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
       localAudioRef.current=stream;audioCallWantedRef.current=true;
       const configuredIceServers=sessionRef.current?.ice_servers?.filter(server=>server&&typeof server.urls==="string"&&server.urls.trim())||[];
       const pc=new RTCPeerConnection({iceServers:configuredIceServers.length?configuredIceServers:[{urls:"stun:stun.l.google.com:19302"}]});
       pcRef.current=pc;
       for(const track of stream.getAudioTracks())pc.addTrack(track,stream);
-      pc.ontrack=event=>{
-       const remoteStream=event.streams?.[0]||new MediaStream([event.track]);
-       if(!remoteAudioElRef.current){const element=document.createElement("audio");element.autoplay=true;element.setAttribute("playsinline","");element.muted=false;document.body.appendChild(element);remoteAudioElRef.current=element;}
-       remoteAudioElRef.current.srcObject=remoteStream;
-       void remoteAudioElRef.current.play().catch(()=>setToast("Tap the page once to enable remote audio playback."));
-      };
+      pc.ontrack=attachRemoteAudio;
       pc.onicecandidate=event=>{if(event.candidate&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:"audio_call_ice",candidate:event.candidate}));};
       await pc.setRemoteDescription(new RTCSessionDescription(m.sdp as RTCSessionDescriptionInit));
       const answer=await pc.createAnswer();await pc.setLocalDescription(answer);

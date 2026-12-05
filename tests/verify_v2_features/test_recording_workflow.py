@@ -16,6 +16,7 @@ from agent.workflow_engine import convert_session_recording_to_workflow, Workflo
 from backend import main
 from backend.database import Base, User, Device
 from backend.security import hash_secret, issue_token
+from fastapi import HTTPException
 
 
 def test_control_events_convert_to_ordered_nonempty_workflow(tmp_path, monkeypatch):
@@ -130,3 +131,22 @@ def test_saved_workflow_run_dispatches_exact_ordered_steps(api_client, monkeypat
     finally:
         main.hub.approved.discard(device_id)
         main.hub.hosts.pop(device_id, None)
+
+
+def test_browser_host_workflow_allows_sandbox_text_and_pointer_moves_only():
+    browser_workflow = {
+        "schema_version": 1, "coordinate_space": "normalized_0_to_1",
+        "name": "Browser sandbox replay", "tags": ["browser-host", "control-events"],
+        "steps": [
+            {"action": "mouse_move", "x": .4, "y": .5, "delay_ms": 0},
+            {"action": "mouse_down", "x": .3, "y": .7, "button": "left", "delay_ms": 0},
+            {"action": "text", "text": "Hello from Phone 2", "delay_ms": 0},
+        ],
+    }
+    clean = main._private_workflow_payload(browser_workflow)
+    assert [step["action"] for step in clean["steps"]] == ["mouse_move", "mouse_down", "text"]
+    assert clean["privacy"]["typed_text_recorded"] is True
+    assert clean["privacy"]["clipboard_recorded"] is False
+    with pytest.raises(HTTPException) as error:
+        main._private_workflow_payload({**browser_workflow, "tags": ["desktop"]})
+    assert error.value.status_code == 422
