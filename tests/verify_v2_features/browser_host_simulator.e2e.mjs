@@ -85,7 +85,13 @@ try{
  await viewer.getByText("Workflow saved successfully",{exact:true}).waitFor({timeout:20000});
  await viewer.getByRole("button",{name:"Close recordings",exact:true}).click();
  await viewer.getByRole("button",{name:"Dismiss saved recording banner",exact:true}).click();
- await viewer.getByRole("button",{name:"View Library",exact:true}).click();
+ const mobileWorkflowTab=viewer.getByRole("button",{name:"Workflow History",exact:true});
+ await mobileWorkflowTab.waitFor({state:"visible",timeout:10000});
+ await mobileWorkflowTab.scrollIntoViewIfNeeded();
+ const workflowTabBox=await mobileWorkflowTab.boundingBox();
+ assert.ok(workflowTabBox&&workflowTabBox.x>=0&&workflowTabBox.x+workflowTabBox.width<=390,"Workflow History tab is clipped outside the mobile viewport");
+ await mobileWorkflowTab.click();
+ await viewer.getByRole("heading",{name:"Local Workflow History",exact:true}).waitFor({timeout:10000});
  await viewer.getByRole("button",{name:"Refresh workflow library",exact:true}).click();
  await viewer.getByText("Mobile Browser Host workflow",{exact:true}).waitFor({timeout:15000});
  const play=viewer.getByRole("button",{name:"Play workflow",exact:true});
