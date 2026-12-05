@@ -60,7 +60,7 @@ jobs:
         run: python -m pytest -q -s tests/verify_audio_workflow
       - name: Upload synthetic audio and test diagnostics
         if: always()
-        uses: actions/upload-artifact@ea8e3f9e3a2c8f6c3b4b1b0c7a7f5e1d4c5b6a7 # v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: audio-workflow-verification
           path: |
