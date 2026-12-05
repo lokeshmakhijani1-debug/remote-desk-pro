@@ -62,10 +62,12 @@ try{
  await viewer.getByRole("button",{name:"Start Recording",exact:true}).click();
  await viewer.getByRole("button",{name:"Stop Recording",exact:true}).waitFor({timeout:10000});
  await viewer.getByRole("button",{name:"Control",exact:true}).click();
+ console.log("CONTROL_BUTTON_CLASS",await viewer.getByRole("button",{name:"Control",exact:true}).getAttribute("class"));
  await viewer.getByLabel("Touch interaction mode").selectOption("direct");
  const point=async(x,y)=>{const bounds=await remoteCanvas.boundingBox();assert.ok(bounds&&bounds.width>100&&bounds.height>100,"Phone 2 did not receive the Phone 1 canvas stream");return {x:bounds.x+bounds.width*x,y:bounds.y+bounds.height*y};};
  const inputPoint=await point(.5,.46);
  await viewer.touchscreen.tap(inputPoint.x,inputPoint.y);
+ console.log("HOST_AFTER_INPUT_TAP",JSON.stringify(await host.evaluate(()=>({cursor:document.querySelector('[data-testid="host-cursor"]')?.textContent,events:document.querySelector('[data-testid="host-event-log"]')?.innerText}))));
  await viewer.getByRole("button",{name:"Keyboard",exact:true}).click();
  await viewer.getByLabel("Remote keyboard input").fill("Hello from Phone 2");
  await host.getByTestId("sim-input").waitFor({timeout:10000});
@@ -73,6 +75,8 @@ try{
 
  const alphaPoint=await point(.26,.70);
  await viewer.touchscreen.tap(alphaPoint.x,alphaPoint.y);
+ await viewer.waitForTimeout(300);
+ console.log("HOST_AFTER_ALPHA_TAP",JSON.stringify(await host.evaluate(()=>({cursor:document.querySelector('[data-testid="host-cursor"]')?.textContent,events:document.querySelector('[data-testid="host-event-log"]')?.innerText,alpha:document.querySelector('[data-testid="alpha-count"]')?.textContent}))));
  await host.waitForFunction(()=>Number(document.querySelector('[data-testid="alpha-count"]')?.textContent||0)>=1,null,{timeout:10000});
  await remoteCanvas.focus();
  await viewer.keyboard.press("Space");
