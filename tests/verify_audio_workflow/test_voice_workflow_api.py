@@ -8,7 +8,7 @@ BASE_URL=os.getenv("APP_BASE_URL","").rstrip("/")
 TOKEN=os.getenv("VOICE_API_TOKEN","")
 TRANSCRIBE=os.getenv("VOICE_TRANSCRIBE_PATH","/api/voice/transcribe")
 COMPILE=os.getenv("VOICE_WORKFLOW_COMPILE_PATH","/api/voice/workflows/compile")
-DRY_RUN=os.getenv("VOICE_WORKFLOW_DRY_RUN_PATH","/api/workflows/{workflow_id}/run")
+DRY_RUN=os.getenv("VOICE_WORKFLOW_DRY_RUN_PATH","/api/workflows/{workflow_id}/dry-run")
 
 @pytest.fixture
 def client():
