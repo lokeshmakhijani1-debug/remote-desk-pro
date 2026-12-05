@@ -59,7 +59,7 @@ jobs:
           SECRET_STAGING_URL: ${{ secrets.RDP_BASE_URL }}
         run: |
           STAGING_URL="${INPUT_STAGING_URL:-$SECRET_STAGING_URL}"
-          if [ -n "$STAGING_URL" ]; then
+          if [ -n "$STAGING_URL" ] && [ -n "$RDP_TEST_EMAIL" ] && [ -n "$RDP_TEST_PASSWORD" ]; then
             echo "APP_BASE_URL=$STAGING_URL" >> "$GITHUB_ENV"
           else
             echo "APP_SECRET_KEY=ci-only-v2-feature-test-secret-change-me" >> "$GITHUB_ENV"
