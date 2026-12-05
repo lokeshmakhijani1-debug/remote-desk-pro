@@ -57,6 +57,7 @@ jobs:
       - name: Verify UI MediaRecorder capture and upload
         run: node tests/verify_audio_workflow/mediarecorder.e2e.mjs
       - name: Verify transcription, workflow schema, persistence and dry-run
+        if: always()
         run: python -m pytest -q -s tests/verify_audio_workflow
       - name: Upload synthetic audio and test diagnostics
         if: always()
