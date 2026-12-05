@@ -23,7 +23,7 @@ export default function BrowserHostSimulator(){
  const cursorRef=useRef(cursor),inputRef=useRef(inputText),focusedRef=useRef(false),clicksRef=useRef(clicks);
  const lastDown=useRef<{x:number;y:number}|null>(null),frameTimer=useRef<number|undefined>(undefined),heartbeatTimer=useRef<number|undefined>(undefined);
  const audioStream=useRef<MediaStream|null>(null),pc=useRef<RTCPeerConnection|null>(null),remoteAudio=useRef<HTMLAudioElement|null>(null),pendingIce=useRef<RTCIceCandidateInit[]>([]),iceServers=useRef<RTCIceServer[]>([]),reconnectTimer=useRef<number|undefined>(undefined),manualDisconnect=useRef(false);
- const pushEvent=useCallback((label:string)=>setEvents(current=>[label,...current].slice(0,6)),[]);
+ const pushEvent=useCallback((label:string)=>setEvents(current=>[label,...current].slice(0,12)),[]);
  useEffect(()=>{pairRef.current=pair;},[pair]);
  useEffect(()=>{approvedRef.current=approved;},[approved]);
  useEffect(()=>{recordingRef.current=recording;},[recording]);
