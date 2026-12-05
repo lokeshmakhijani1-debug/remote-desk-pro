@@ -86,8 +86,10 @@ jobs:
       - name: Verify real Audio Call UI, WebRTC relay and control-event workflow replay
         run: node tests/verify_v2_features/audio_and_recording.e2e.mjs
       - name: Verify recorder, conversion, ordered replay and UI contracts
+        if: always()
         run: python -m pytest -q -s tests/verify_v2_features
       - name: Build frontend without modifying source
+        if: always()
         run: npm --prefix frontend run build
       - name: Collect local server logs
         if: always()
