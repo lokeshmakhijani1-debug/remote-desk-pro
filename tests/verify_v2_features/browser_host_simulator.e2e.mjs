@@ -62,6 +62,7 @@ try{
  await viewer.getByRole("button",{name:"Start Recording",exact:true}).click();
  await viewer.getByRole("button",{name:"Stop Recording",exact:true}).waitFor({timeout:10000});
  await viewer.getByRole("button",{name:"Control",exact:true}).click();
+ await viewer.getByLabel("Touch interaction mode").selectOption("direct");
  const point=async(x,y)=>{const bounds=await remoteCanvas.boundingBox();assert.ok(bounds&&bounds.width>100&&bounds.height>100,"Phone 2 did not receive the Phone 1 canvas stream");return {x:bounds.x+bounds.width*x,y:bounds.y+bounds.height*y};};
  const inputPoint=await point(.5,.46);
  await viewer.touchscreen.tap(inputPoint.x,inputPoint.y);
