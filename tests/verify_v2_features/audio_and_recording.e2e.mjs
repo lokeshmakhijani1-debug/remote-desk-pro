@@ -135,7 +135,7 @@ try {
   await viewer.getByLabel("Partner ID").fill(pair.device_id);
   await viewer.getByLabel("Dynamic password or Trusted PIN").fill(pair.dynamic_password);
   await viewer.getByRole("button", { name: "Connect", exact: true }).click();
-  await viewer.getByText("Connected (Live)").waitFor({ timeout: 30000 });
+  await viewer.getByRole("status").filter({ hasText: "Connected (Live)" }).waitFor({ timeout: 30000 });
 
   // Feature A: real Audio Call UI -> authenticated WebSocket relay -> host WebRTC peer.
   await viewer.getByRole("button", { name: "Audio Call", exact: true }).click();
@@ -196,7 +196,7 @@ try {
   await viewer.getByRole("button", { name: "Workflow History", exact: true }).click();
   await viewer.getByRole("button", { name: "Refresh workflow library", exact: true }).click();
   await viewer.getByText("Headless control recording", { exact: true }).waitFor({ timeout: 10000 });
-  const play = viewer.getByRole("button", { name: "Play", exact: true });
+  const play = viewer.getByRole("button", { name: "Play workflow", exact: true });
   await play.waitFor({ timeout: 5000 });
   await play.click();
   await host.waitForFunction(() => Boolean(window.__hostState.replay), null, { timeout: 15000 });
