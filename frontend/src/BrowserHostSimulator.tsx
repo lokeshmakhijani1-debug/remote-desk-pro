@@ -74,7 +74,7 @@ export default function BrowserHostSimulator(){
  }
  function prepareRemoteAudioPlayback(){
   let element=remoteAudio.current;
-  if(!element){element=document.createElement("audio");element.autoplay=true;element.playsInline=true;element.setAttribute("playsinline","");element.muted=true;element.volume=0;element.srcObject=new MediaStream();document.body.appendChild(element);remoteAudio.current=element;}
+  if(!element){element=document.createElement("audio");element.autoplay=true;element.setAttribute("playsinline","");element.muted=true;element.volume=0;element.srcObject=new MediaStream();document.body.appendChild(element);remoteAudio.current=element;}
   void element.play().catch(()=>{});
  }
  async function enableMicrophone(){
@@ -91,7 +91,7 @@ export default function BrowserHostSimulator(){
    if(!audioStream.current)audioStream.current=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
    const peer=new RTCPeerConnection({iceServers:iceServers.current.length?iceServers.current:[{urls:"stun:stun.l.google.com:19302"}]});pc.current=peer;
    for(const track of audioStream.current.getAudioTracks())peer.addTrack(track,audioStream.current);
-   peer.ontrack=event=>{const stream=event.streams?.[0];if(!stream)return;const element=remoteAudio.current||(()=>{const audio=document.createElement("audio");audio.autoplay=true;audio.playsInline=true;audio.setAttribute("playsinline","");document.body.appendChild(audio);remoteAudio.current=audio;return audio;})();element.srcObject=stream;element.muted=false;element.volume=1;void element.play().catch(()=>setError("Tap Enable Host Microphone to unlock remote audio playback"));};
+   peer.ontrack=event=>{const stream=event.streams?.[0];if(!stream)return;const element=remoteAudio.current||(()=>{const audio=document.createElement("audio");audio.autoplay=true;audio.setAttribute("playsinline","");document.body.appendChild(audio);remoteAudio.current=audio;return audio;})();element.srcObject=stream;element.muted=false;element.volume=1;void element.play().catch(()=>setError("Tap Enable Host Microphone to unlock remote audio playback"));};
    peer.onicecandidate=event=>{if(event.candidate)send({type:"audio_call_ice",candidate:event.candidate});};
    peer.onconnectionstatechange=()=>setAudioActive(peer.connectionState==="connected");
    await peer.setRemoteDescription(sdp);

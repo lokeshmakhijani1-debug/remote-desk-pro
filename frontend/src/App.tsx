@@ -50,7 +50,7 @@ export default function App(){
  const [recordingSeconds,setRecordingSeconds]=useState(0),[recordingSettingsOpen,setRecordingSettingsOpen]=useState(false),[recordingMaxMinutes,setRecordingMaxMinutes]=useState(()=>{try{return Math.max(1,Math.min(240,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").maxMinutes)||30));}catch{return 30;}}),[recordingRetention,setRecordingRetention]=useState(()=>{try{return Math.max(1,Math.min(100,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").retention)||5));}catch{return 5;}}),[recordingStorageMb,setRecordingStorageMb]=useState(()=>{try{return Math.max(100,Math.min(20480,Number(JSON.parse(localStorage.getItem("rdp-recording-settings")||"{}").storageMb)||1024));}catch{return 1024;}}),[dockOffset,setDockOffset]=useState({x:0,y:0});
  function prepareRemoteAudioPlayback(){
   let element=remoteAudioElRef.current;
-  if(!element){element=document.createElement("audio");element.autoplay=true;element.playsInline=true;element.setAttribute("playsinline","");element.muted=true;element.volume=0;element.srcObject=new MediaStream();document.body.appendChild(element);remoteAudioElRef.current=element;}
+  if(!element){element=document.createElement("audio");element.autoplay=true;element.setAttribute("playsinline","");element.muted=true;element.volume=0;element.srcObject=new MediaStream();document.body.appendChild(element);remoteAudioElRef.current=element;}
   void element.play().catch(()=>{});
   return element;
  }
