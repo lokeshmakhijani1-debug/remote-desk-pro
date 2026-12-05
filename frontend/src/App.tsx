@@ -284,7 +284,7 @@ export default function App(){
            }else socket.current?.send(JSON.stringify({type:"recording_download_chunk",filename:pending.filename,offset:pending.offset,length:131072}));
          }catch{recordingDownloadRef.current=null;setToast("Recording download response was invalid.");}
        }
-     }if(m.type==="workflow_replay_status"){setToast(String(m.detail||"Workflow replay finished"));}
+     }if(m.type==="workflow_replay_status"){const detail=String(m.detail||"Workflow replay finished");setToast(detail);setWorkflowMessage(detail);}
      if(m.type==="workflow_convert_error"){workflowExportRef.current=null;setConvertingRecording(null);setToast(String(m.detail||"Recording conversion failed"));}
      if(m.type==="workflow_export_start"){
       const size=Number(m.total_bytes)||0;
