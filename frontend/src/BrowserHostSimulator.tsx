@@ -21,7 +21,7 @@ export default function BrowserHostSimulator(){
  const socket=useRef<WebSocket|null>(null),canvas=useRef<HTMLCanvasElement|null>(null);
  const pairRef=useRef<Pair|null>(null),approvedRef=useRef(false),recordingRef=useRef(false),recordingEventsRef=useRef<any[]>([]);
  const cursorRef=useRef(cursor),inputRef=useRef(inputText),focusedRef=useRef(false),clicksRef=useRef(clicks);
- const lastDown=useRef<{x:number;y:number}|null>(null),frameTimer=useRef<number|undefined>(),heartbeatTimer=useRef<number|undefined>();
+ const lastDown=useRef<{x:number;y:number}|null>(null),frameTimer=useRef<number|undefined>(undefined),heartbeatTimer=useRef<number|undefined>(undefined);
  const audioStream=useRef<MediaStream|null>(null),pc=useRef<RTCPeerConnection|null>(null),pendingIce=useRef<RTCIceCandidateInit[]>([]);
  const pushEvent=useCallback((label:string)=>setEvents(current=>[label,...current].slice(0,6)),[]);
  useEffect(()=>{pairRef.current=pair;},[pair]);
@@ -43,7 +43,7 @@ export default function BrowserHostSimulator(){
   const ws=socket.current;if(ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify(message));
  }
  function captureEvent(message:any){
-  if(recordingRef.current) setRecordingEvents(current=>[...current,message].slice(-1000));
+  if(recordingRef.current){const next=[...recordingEventsRef.current,message].slice(-1000);recordingEventsRef.current=next;setRecordingEvents(next);}
  }
  function appendText(value:string){
   if(!value)return;
