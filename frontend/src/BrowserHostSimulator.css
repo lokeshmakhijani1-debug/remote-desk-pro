@@ -1,0 +1,30 @@
+.browser-host-page{min-height:100dvh;background:#f2f6fa;color:#17243a}
+.browser-host-header{height:58px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;background:#0d1728;color:#fff}
+.browser-host-header>div{display:flex;align-items:center;gap:10px}.browser-host-header b{font-size:15px}.browser-host-header span{font-size:11px;color:#a8b8c9}.browser-host-header a{color:#a8ecd3;font-size:12px;text-decoration:none}
+.browser-host-auth{min-height:calc(100dvh - 58px);display:grid;place-items:center;padding:18px}
+.browser-host-content{width:min(980px,100%);margin:0 auto;padding:14px 14px 40px;display:grid;gap:12px}
+.browser-host-card{background:#fff;border:1px solid #dfe7ef;border-radius:14px;padding:16px;box-shadow:0 3px 16px #132a3b0a;min-width:0}
+.browser-host-auth .browser-host-card{width:min(430px,100%);padding:24px}
+.browser-host-mark{width:42px;height:42px;display:grid;place-items:center;border-radius:12px;background:#dff8ed;color:#087d65;font-weight:850}
+.browser-host-card h1{margin:14px 0 6px;font-size:22px}.browser-host-card h2{margin:0 0 8px;font-size:15px}.browser-host-card p{font-size:12px;line-height:1.5;color:#63748a}
+.browser-host-card label{display:block;margin:14px 0 7px;font-size:11px;font-weight:700;color:#52637a}
+.browser-host-card input{width:100%;min-width:0;padding:11px 12px;border:1px solid #dbe4ed;border-radius:9px;background:#fff;color:#17243a;font-size:14px}
+.browser-host-auth .link{display:block;margin:12px auto 0}
+.browser-host-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;background:#fff;border:1px solid #dfe7ef;border-radius:12px}
+.browser-host-toolbar>div:first-child{display:grid;grid-template-columns:10px 1fr;gap:4px 8px;align-items:center;min-width:0}
+.browser-host-toolbar b{font-size:12px;overflow-wrap:anywhere}.browser-host-toolbar small{grid-column:2;color:#718096;font-size:10px;overflow-wrap:anywhere}
+.browser-host-toolbar>div:last-child{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.host-online-dot,.host-pending-dot{width:8px;height:8px;border-radius:50%;background:#16a36f}.host-pending-dot{background:#d69b28}
+.browser-host-credentials>div{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid #edf1f5}
+.browser-host-credentials small{color:#718096;font-size:11px}.browser-host-credentials b{font:700 12px ui-monospace,monospace;overflow-wrap:anywhere;text-align:right}
+.browser-host-note{padding:9px;border-radius:8px;background:#effaf5;color:#12634e!important}
+.browser-host-stage-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}.browser-host-stage-head h2{margin:0}.browser-host-stage-head small{font-size:10px;color:#718096}.browser-host-stage-head>span{font-size:10px;font-weight:800;color:#087d65}
+.browser-host-stage{position:relative;width:100%;aspect-ratio:900/620;overflow:hidden;border-radius:10px;background:#10243a;touch-action:manipulation}
+.browser-host-stage canvas{display:block;width:100%;height:100%;object-fit:fill}
+.browser-host-overlay-input{position:absolute;left:8%;top:41.3%;width:84%;height:11.3%;padding:0 2.2%!important;border:0!important;border-radius:0!important;background:transparent!important;color:#17243a!important;font-size:clamp(10px,2.4vw,18px)!important;box-shadow:none!important;outline:none!important}
+.browser-host-overlay-input::placeholder{color:#627487;opacity:1}
+.browser-host-overlay-button{position:absolute;top:62.6%;height:14%;border:0;border-radius:8px;background:transparent;color:#075f50;font-size:clamp(9px,2.3vw,16px);font-weight:750}
+.browser-host-overlay-button.alpha{left:9.1%;width:36.7%}.browser-host-overlay-button.beta{left:52.2%;width:36.7%}
+.browser-host-stats{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.browser-host-stats span{padding:7px 9px;border-radius:8px;background:#f1f5f8;color:#52637a;font-size:10px}.browser-host-stats b{color:#17243a}
+.browser-host-events{max-height:170px;overflow:auto;margin:0;padding-left:20px;display:grid;gap:5px}.browser-host-events li{font-size:11px;color:#52637a;overflow-wrap:anywhere}
+@media(max-width:520px){.browser-host-header{padding:0 12px}.browser-host-content{padding:10px 9px 30px}.browser-host-card{padding:12px}.browser-host-toolbar{align-items:flex-start;flex-direction:column}.browser-host-toolbar>div:last-child{width:100%;justify-content:flex-start}.browser-host-toolbar button{flex:1}.browser-host-overlay-input{font-size:12px!important}.browser-host-stage{border-radius:8px}}
