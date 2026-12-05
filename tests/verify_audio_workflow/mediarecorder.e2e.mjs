@@ -44,7 +44,11 @@ try {
  const upload=uploads.at(-1);
  assert.ok(upload.size>5000,`Audio upload too small: ${upload.size} bytes`);
  assert.match(upload.mime,/audio\/(wav|webm|ogg|mpeg)|multipart\/form-data/i,`Invalid audio MIME header: ${upload.mime}`);
- if(upload.mime.includes("multipart/form-data")) assert.match(upload.body.toString("latin1"),/Content-Type: audio\\/(wav|webm|ogg|mpeg)/i,"Multipart body must include a valid audio file MIME header");\n if(/audio\/wav/i.test(upload.mime)) {
+ if(upload.mime.includes("multipart/form-data")) {
+  const bodyText=upload.body.toString("latin1");
+  assert.ok(["audio/wav","audio/webm","audio/ogg","audio/mpeg"].some(type=>bodyText.includes("Content-Type: "+type)),"Multipart body must include a valid audio file MIME header");
+ }
+ if(/audio\/wav/i.test(upload.mime)) {
   assert.equal(upload.body.subarray(0,4).toString("ascii"),"RIFF");
   assert.equal(upload.body.subarray(8,12).toString("ascii"),"WAVE");
  }
