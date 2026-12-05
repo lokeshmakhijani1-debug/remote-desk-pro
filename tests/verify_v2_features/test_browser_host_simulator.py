@@ -7,8 +7,11 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_browser_host_simulator_is_an_isolated_frontend_route():
     entry = (ROOT / "frontend/src/main.tsx").read_text(encoding="utf-8")
     component = (ROOT / "frontend/src/BrowserHostSimulator.tsx").read_text(encoding="utf-8")
+    backend = (ROOT / "backend/main.py").read_text(encoding="utf-8")
     assert '"/host-simulator"' in entry
     assert "BrowserHostSimulator" in entry
+    assert '@app.get("/host-simulator", include_in_schema=False)' in backend
+    assert "return FileResponse(frontend_index)" in backend
     assert '"/ws/host/"+value.device_id' in component
     assert 'type:"auth",secret:value.agent_secret' in component
     assert 'type:"host_approved"' in component
