@@ -12,6 +12,7 @@ on:
       - "frontend/src/BrowserHostSimulator.tsx"
       - "frontend/src/BrowserHostSimulator.css"
       - "frontend/src/main.tsx"
+      - "backend/main.py"
       - "tests/verify_v2_features/**"
       - ".github/workflows/verify-v2-features.yml"
   pull_request:
