@@ -18,7 +18,6 @@ def _fake_pyautogui(monkeypatch, **overrides):
         setattr(fake, key, value)
     monkeypatch.setitem(__import__("sys").modules, "pyautogui", fake)
     monkeypatch.setattr(workflow_engine, "detect_human_intervention", lambda: None)
-    monkeypatch.setattr(workflow_engine, "dismiss_known_popups", lambda *_: False)
     monkeypatch.setattr(workflow_engine.WorkflowReplayEngine, "_focus_process", staticmethod(lambda *_: None))
     monkeypatch.setattr(workflow_engine.time, "sleep", lambda *_: None)
     return fake
