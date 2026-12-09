@@ -755,8 +755,11 @@ async def run_once(args, stop_event=None):
         ping_timeout=HOST_WS_PING_TIMEOUT_SECONDS,
         close_timeout=10, open_timeout=25, max_queue=16,
     ) as ws:
+        log.info("Opening host signaling WebSocket endpoint=%s device_id=%s", endpoint, args.device_id)
+        log.info("Sending host authentication handshake; secret redacted")
         await ws.send(json.dumps({"type":"auth","secret":args.secret}))
         response = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
+        _log_signaling_event(response)
         if response.get("type") != "connected":
             set_status("Invalid device credential — sign in and re-link this computer")
             raise RuntimeError("Server rejected the device credential.")
