@@ -785,6 +785,7 @@ async def run_once(args, stop_event=None):
         audio_session = None
         audio_ice_servers = response.get("ice_servers") or DEFAULT_AUDIO_ICE_SERVERS
         host_audio_muted = False
+        local_input_lock_active = False
 
         async def ui_start_host_audio_call():
             nonlocal audio_session
@@ -966,7 +967,8 @@ async def run_once(args, stop_event=None):
                 await apply_recording_action(command.get("action", "stop"), command.get("settings"))
 
         def emergency_privacy_unlock():
-            nonlocal privacy_banner
+            nonlocal privacy_banner, local_input_lock_active
+            local_input_lock_active = False
             log.warning("Emergency privacy unlock requested by Ctrl+Alt+Shift+U")
             if privacy_banner is not None:
                 privacy_banner.stop()
@@ -1361,8 +1363,21 @@ async def run_once(args, stop_event=None):
                                     _ACTIVE_MONITOR_INDEX = index
                                 await ws.send(json.dumps({"type":"monitor_set_ack","index":stream_config["monitor_index"],"success":valid}))
                             elif event_name == "input_lock":
-                                locked = await asyncio.to_thread(set_local_input_locked, bool(message.get("enabled")), int(message.get("timeout_seconds", 90)))
-                                await ws.send(json.dumps({"type":"input_lock_ack","enabled":bool(message.get("enabled")) and locked,"success":locked}))
+                                requested_lock = bool(message.get("enabled"))
+                                local_input_lock_active = requested_lock
+                                if _PRIVACY_SCREEN_ACTIVE:
+                                    # Privacy mode owns the shared physical-input filter until it is explicitly disabled.
+                                    locked = True
+                                else:
+                                    locked = await asyncio.to_thread(
+                                        set_local_input_locked, requested_lock,
+                                        int(message.get("timeout_seconds", 90)),
+                                    )
+                                await ws.send(json.dumps({
+                                    "type":"input_lock_ack",
+                                    "enabled":requested_lock and locked,
+                                    "success":locked,
+                                }))
                             elif event_name == "shortcut":
                                 success = await asyncio.to_thread(perform_shortcut, str(message.get("name", "")))
                                 await ws.send(json.dumps({"type":"host_action_ack","action":"shortcut","success":success,"detail":"Shortcut dispatched" if success else "Shortcut unavailable"}))
@@ -1441,6 +1456,10 @@ async def run_once(args, stop_event=None):
                                     privacy_banner.stop()
                                     privacy_banner = None
                                 input_unlocked = await asyncio.to_thread(set_privacy_input_locked, False)
+                                if local_input_lock_active:
+                                    # Restore the separate manual input-lock request after privacy mode releases.
+                                    manual_relocked = await asyncio.to_thread(set_local_input_locked, True, 90)
+                                    input_unlocked = bool(input_unlocked and manual_relocked)
                                 _set_privacy_screen_active(False)
                                 await apply_recording_action("privacy_stop")
                                 privacy_enabled = False
