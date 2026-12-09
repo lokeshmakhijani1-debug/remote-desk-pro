@@ -32,6 +32,7 @@ def resolve_audio_device(sounddevice_module: Any, preferred_index: int, directio
             devices = [devices]
         devices = list(devices)
     except Exception:
+        log.warning("Audio device enumeration failed; preserving preferred %s device=%s", direction, preferred_index, exc_info=True)
         return preferred_index
     def usable(index):
         return (isinstance(index, int) and 0 <= index < len(devices)
@@ -141,7 +142,7 @@ class HostMicrophoneTrack(MediaStreamTrack):
             log.info("Host microphone capture started.")
         except Exception as exc:
             self._stream = None
-            log.warning("Host microphone unavailable; sending silence: %s", exc)
+            log.exception("Host microphone unavailable; sending silence")
 
     def _capture_callback(self, indata, frames, timing, status):
         if status:
@@ -250,7 +251,7 @@ class AudioSession:
         try:
             self._prepare_audio_devices()
         except Exception as exc:
-            log.warning("Audio device enumeration unavailable; using configured Windows defaults: %s", exc)
+            log.exception("Audio device enumeration unavailable; using configured Windows defaults")
         self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
         self._attach_peer_diagnostics()
         log.info("WebRTC audio offer accepted; creating host microphone and playback tracks")
@@ -278,6 +279,7 @@ class AudioSession:
             "type": "audio_call_answer",
             "sdp": {"type": self.pc.localDescription.type, "sdp": limit_opus_sdp_bitrate(self.pc.localDescription.sdp)},
         }))
+        log.info("WebRTC audio answer signaling sent")
 
     async def create_offer(self):
         """Start a host-initiated call and signal its offer to the connected viewer."""
@@ -287,7 +289,7 @@ class AudioSession:
         try:
             self._prepare_audio_devices()
         except Exception as exc:
-            log.warning("Audio device enumeration unavailable; using configured Windows defaults: %s", exc)
+            log.exception("Audio device enumeration unavailable; using configured Windows defaults")
         self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
         self._attach_peer_diagnostics()
         log.info("WebRTC host-initiated audio offer creating")
@@ -309,6 +311,7 @@ class AudioSession:
             "sdp": {"type": self.pc.localDescription.type, "sdp": limit_opus_sdp_bitrate(self.pc.localDescription.sdp)},
             "initiator": "host",
         }))
+        log.info("WebRTC audio offer signaling sent")
 
     async def accept_answer(self, sdp: dict):
         if self.pc is None:
@@ -341,6 +344,7 @@ class AudioSession:
 
     def set_muted(self, muted: bool):
         self._muted = bool(muted)
+        log.info("Host microphone mute state changed muted=%s", self._muted)
         if self.microphone is not None:
             self.microphone.enabled = not self._muted
 
@@ -353,7 +357,7 @@ class AudioSession:
                 raise RuntimeError("PyAV audio resampling is unavailable")
             resampler = AudioResampler(format="flt", layout="stereo", rate=AUDIO_SAMPLE_RATE)
         except Exception as exc:
-            log.warning("Host playback unavailable; remote audio will be discarded: %s", exc)
+            log.exception("Host playback unavailable; remote audio will be discarded")
             self._sounddevice = None
             return
         while True:
@@ -365,7 +369,7 @@ class AudioSession:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                log.info("Remote audio track ended or playback failed: %s", exc)
+                log.info("Remote audio track ended or playback failed: %s", exc, exc_info=True)
                 break
 
     def _write_output(self, samples):
@@ -379,7 +383,7 @@ class AudioSession:
                 self._output.start()
             self._output.write(samples)
         except Exception as exc:
-            log.warning("Host audio output device failed; dropping audio: %s", exc)
+            log.exception("Host audio output device failed; dropping audio")
             self._close_output()
 
     def _close_output(self):
