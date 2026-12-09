@@ -1075,7 +1075,7 @@ async def run_once(args, stop_event=None):
                             workflow_replay_task = asyncio.create_task(execute_saved_workflow(replay_engine, target))
                             await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "Saved workflow replay started on the host."}))
                     except Exception as exc:
-                        log.warning("Saved workflow replay request rejected: %s", exc)
+                        log.exception("Saved workflow replay request rejected")
                         await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "Workflow replay failed: " + str(exc)[:160]}))
                 elif message.get("type") == "audio_call_offer" and streaming.is_set():
                     accepted = await _request_audio_call_consent()
@@ -1088,7 +1088,7 @@ async def run_once(args, stop_event=None):
                         audio_session = AudioSession(ws, ice_servers=audio_ice_servers)
                         await audio_session.accept_offer(message.get("sdp") or {})
                     except Exception as exc:
-                        log.warning("Host audio negotiation failed; screen sharing remains active: %s", exc)
+                        log.exception("Host audio negotiation failed; screen sharing remains active")
                         if audio_session is not None:
                             await audio_session.close()
                             audio_session = None
@@ -1426,6 +1426,8 @@ async def run_once(args, stop_event=None):
                                     detail = "Privacy curtain active; emergency unlock is Ctrl+Alt+Shift+U."
                                     if not input_locked:
                                         detail += " Physical input filter unavailable."
+                                    if privacy_banner is not None and privacy_banner.affinity_failures:
+                                        detail += " Capture exclusion failed on " + str(len(privacy_banner.affinity_failures)) + " monitor(s); remote view may include the curtain."
                                     if recording_error:
                                         detail += " Recording failed: " + recording_error
                                 else:
@@ -1449,7 +1451,7 @@ async def run_once(args, stop_event=None):
                         else:
                             await asyncio.to_thread(apply_control, message)
                     except Exception as exc:
-                        log.warning("Input event rejected: %s", exc)
+                        log.exception("Input/control event rejected")
                         if message.get("event") == "privacy_screen":
                             await ws.send(json.dumps({"type":"privacy_screen_ack","enabled":False,"mode":"banner","detail":"Maintenance banner could not be applied"}))
         finally:
@@ -1517,6 +1519,7 @@ async def run(args, stop_event=None):
                 break
             set_status("Relay disconnected. Reconnecting...")
         except RuntimeError:
+            log.exception("Fatal host runtime error")
             raise
         except Exception as exc:
             if _RESTART_REQUESTED:
