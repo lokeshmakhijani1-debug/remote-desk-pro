@@ -287,3 +287,23 @@ def test_resume_restores_checkpointed_safe_variables(tmp_path, monkeypatch):
                            resume=True, cancel_event=cancel)
     assert pasted == ["begin", "Mira"]
     assert result["executed"] == 1
+
+
+def test_template_miss_falls_back_to_relative_coordinates(tmp_path, monkeypatch):
+    fake = _fake_pyautogui(monkeypatch)
+    path = _workflow(tmp_path, [{
+        "action": "mouse_down", "x": 0.25, "y": 0.75,
+        "anchor": {"name": "Icon", "role": "Button", "text": "Run", "template_png": "AA=="},
+    }])
+    monkeypatch.setattr(workflow_engine, "wait_for_target_stability", lambda *_args, **_kwargs: True)
+    strategies = []
+    def resolve(_step, _size, _bounds, *, strategy, **_kwargs):
+        strategies.append(strategy)
+        if strategy in {"uia", "ocr", "template"}:
+            return {"x": 0, "y": 0, "strategy": "unresolved", "attempts": []}
+        return {"x": 250, "y": 600, "strategy": "relative", "attempts": ["relative"]}
+    monkeypatch.setattr(workflow_engine, "resolve_target", resolve)
+    result = WorkflowReplayEngine(tmp_path).replay(path, run_id="template-miss")
+    assert strategies == ["uia", "ocr", "template", "relative"]
+    fake.click.assert_called_once_with(250, 600, button="left")
+    assert result["executed"] == 1
