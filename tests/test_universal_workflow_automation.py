@@ -183,3 +183,24 @@ def test_captcha_pause_emits_status_and_waits_for_resume(tmp_path, monkeypatch):
     assert statuses and statuses[0][0] == "human_intervention_required"
     assert result["executed"] == 1
     assert result["cancelled"] is False
+
+
+def test_sensitive_runtime_variables_are_not_substituted_or_checkpointed(tmp_path, monkeypatch):
+    fake = _fake_pyautogui(monkeypatch)
+    clipboard = {"value": ""}
+    pasted = []
+    fake.hotkey.side_effect = lambda *_: pasted.append(clipboard["value"])
+    pyperclip = SimpleNamespace(
+        paste=lambda: clipboard["value"],
+        copy=lambda value: clipboard.update(value=str(value)),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "pyperclip", pyperclip)
+    path = _workflow(tmp_path, [{"action": "paste_text", "text": "{{password}} / {{name}}"}])
+    result = WorkflowReplayEngine(tmp_path).replay(
+        path, variables={"password": "must-not-inject", "name": "Nina"},
+        workflow_id="privacy", run_id="privacy-test",
+    )
+    checkpoint = json.loads(__import__("pathlib").Path(result["checkpoint_path"]).read_text())
+    assert pasted == ["{{password}} / Nina"]
+    assert "password" not in checkpoint["variables"]
+    assert checkpoint["variables"] == {"name": "Nina"}
