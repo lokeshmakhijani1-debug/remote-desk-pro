@@ -385,7 +385,11 @@ class WorkflowReplayEngine:
                                     or not isinstance(resolved.get("x"), int)
                                     or not isinstance(resolved.get("y"), int)):
                                 continue
-                            attempts_used.extend(resolved.get("attempts",[]))
+                            reported_attempts=resolved.get("attempts",[])
+                            if isinstance(reported_attempts,list):
+                                attempts_used.extend(reported_attempts)
+                            elif reported_attempts:
+                                attempts_used.append(str(reported_attempts))
                             try:
                                 pyautogui.click(resolved["x"],resolved["y"],button=button)
                                 if click_verifier is not None and not click_verifier(step,resolved):
