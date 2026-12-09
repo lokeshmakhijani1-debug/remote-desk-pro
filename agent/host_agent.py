@@ -1094,14 +1094,15 @@ async def run_once(args, stop_event=None):
                         log.warning("Saved workflow replay request rejected: %s", exc)
                         await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "Workflow replay failed: " + str(exc)[:160]}))
                 elif message.get("type") == "audio_call_offer" and streaming.is_set():
-                    accepted = await _request_audio_call_consent()
-                    if not accepted:
-                        await ws.send(json.dumps({"type": "audio_call_rejected", "detail": "The Windows host declined the audio call."}))
-                        continue
+                    active_audio = audio_session is not None and audio_session.pc is not None and audio_session.pc.connectionState != "closed"
+                    if not active_audio:
+                        accepted = await _request_audio_call_consent()
+                        if not accepted:
+                            await ws.send(json.dumps({"type": "audio_call_rejected", "detail": "The Windows host declined the audio call."}))
+                            continue
                     try:
-                        if audio_session is not None:
-                            await audio_session.close()
-                        audio_session = AudioSession(ws, ice_servers=audio_ice_servers)
+                        if audio_session is None:
+                            audio_session = AudioSession(ws, ice_servers=audio_ice_servers)
                         await audio_session.accept_offer(message.get("sdp") or {})
                     except Exception as exc:
                         log.warning("Host audio negotiation failed; screen sharing remains active: %s", exc)
@@ -1540,7 +1541,7 @@ async def run(args, stop_event=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Remote Desk Pro visible-consent host agent")
-    parser.add_argument("--server", default=os.getenv("RDP_SERVER", "http://127.0.0.1:8000"))
+    parser.add_argument("--server", default=os.getenv("RDP_SERVER", "https://remote-desk-pro-production.up.railway.app"))
     parser.add_argument("--viewer", action="store_true", help="Open the embedded viewer for this relay server.")
     parser.add_argument("--device-id", default=os.getenv("RDP_DEVICE_ID"))
     parser.add_argument("--secret", default=os.getenv("RDP_AGENT_SECRET"))

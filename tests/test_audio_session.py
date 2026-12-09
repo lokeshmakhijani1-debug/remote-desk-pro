@@ -22,7 +22,7 @@ def test_microphone_falls_back_to_silence_without_an_audio_device(monkeypatch):
     track.stop()
 
 
-def test_microphone_selects_the_expected_windows_input_device():
+def test_microphone_uses_os_default_device_without_hardcoded_index():
     class FakeStream:
         def start(self): pass
         def stop(self): pass
@@ -34,13 +34,13 @@ def test_microphone_selects_the_expected_windows_input_device():
             return FakeStream()
     fake = FakeSoundDevice()
     track = HostMicrophoneTrack(sounddevice_module=fake)
-    assert fake.kwargs["device"] == 1
+    assert fake.kwargs["device"] is None
     assert fake.kwargs["samplerate"] == 48000
     assert fake.kwargs["channels"] == 1
     track.stop()
 
 
-def test_host_playback_selects_windows_speaker_device_and_stereo_48khz():
+def test_host_playback_uses_os_default_speaker_and_stereo_48khz():
     import numpy as np
     class FakeOutput:
         def __init__(self, **kwargs): self.kwargs = kwargs; self.written = None
@@ -58,7 +58,7 @@ def test_host_playback_selects_windows_speaker_device_and_stereo_48khz():
     session._sounddevice = fake
     samples = np.zeros((960, 2), dtype=np.float32)
     session._write_output(samples)
-    assert fake.output.kwargs["device"] == 4
+    assert fake.output.kwargs["device"] is None
     assert fake.output.kwargs["samplerate"] == 48000
     assert fake.output.kwargs["channels"] == 2
     assert fake.output.written.shape == (960, 2)
@@ -146,7 +146,7 @@ def test_host_audio_offer_answer_negotiation_works_without_sound_hardware():
     asyncio.run(scenario())
 
 
-def test_audio_device_resolver_keeps_realtek_defaults_and_falls_back_by_direction():
+def test_audio_device_resolver_prefers_os_defaults_and_falls_back_by_direction():
     class FakeSoundDevice:
         default = types.SimpleNamespace(device=(0, 0))
         def query_devices(self):
@@ -156,9 +156,9 @@ def test_audio_device_resolver_keeps_realtek_defaults_and_falls_back_by_directio
                 {"name": "Realtek Speakers", "max_input_channels": 0, "max_output_channels": 2},
             ]
     fake = FakeSoundDevice()
-    assert resolve_audio_device(fake, 1, "input") == 1
-    assert resolve_audio_device(fake, 4, "output") == 2
-    assert resolve_audio_device(fake, 4, "input") == 1
+    assert resolve_audio_device(fake, 1, "input") == 0
+    assert resolve_audio_device(fake, 4, "output") == 0
+    assert resolve_audio_device(fake, 4, "input") == 0
 
 
 def test_audio_device_resolver_uses_default_when_realtek_is_not_available():
@@ -187,3 +187,83 @@ def test_audio_device_resolver_prefers_system_default_over_stale_numeric_index()
     assert resolve_audio_device(fake, 1, "input") == 0
     assert resolve_audio_device(fake, 3, "output") == 2
 
+
+
+def test_microphone_retries_other_endpoints_when_default_driver_fails():
+    class FakeStream:
+        def __init__(self, device): self.device = device
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+    class FakeSoundDevice:
+        default = types.SimpleNamespace(device=(0, 0))
+        def __init__(self): self.attempts = []
+        def query_devices(self):
+            return [
+                {"name": "Disconnected Bluetooth", "max_input_channels": 1, "max_output_channels": 0},
+                {"name": "USB Microphone", "max_input_channels": 1, "max_output_channels": 0},
+            ]
+        def InputStream(self, **kwargs):
+            self.attempts.append(kwargs["device"])
+            if kwargs["device"] == 0:
+                raise OSError("endpoint disconnected")
+            return FakeStream(kwargs["device"])
+    fake = FakeSoundDevice()
+    track = HostMicrophoneTrack(sounddevice_module=fake)
+    try:
+        assert fake.attempts == [0, 1]
+        assert track._stream is not None
+    finally:
+        track.stop()
+
+
+def test_host_playback_retries_available_output_device():
+    import numpy as np
+    class FakeOutput:
+        def __init__(self, **kwargs): self.kwargs = kwargs; self.written = None
+        def start(self): pass
+        def write(self, samples): self.written = samples
+        def stop(self): pass
+        def close(self): pass
+    class FakeSoundDevice:
+        def __init__(self): self.attempts = []; self.output = None
+        def query_devices(self, index=None):
+            devices = [
+                {"name": "Disconnected headset", "max_input_channels": 0, "max_output_channels": 2},
+                {"name": "USB speaker", "max_input_channels": 0, "max_output_channels": 1},
+            ]
+            return devices if index is None else devices[index]
+        def OutputStream(self, **kwargs):
+            self.attempts.append(kwargs["device"])
+            if kwargs["device"] == 0: raise OSError("headset disconnected")
+            self.output = FakeOutput(**kwargs)
+            return self.output
+    fake = FakeSoundDevice()
+    session = AudioSession(websocket=None)
+    session._sounddevice = fake
+    session._output_device_candidates = [0, 1]
+    session._output_device = 0
+    session._write_output(np.zeros((960, 2), dtype=np.float32))
+    assert fake.attempts == [0, 1]
+    assert fake.output.kwargs["channels"] == 1
+    assert fake.output.written.shape == (960, 1)
+    session._close_output()
+
+
+def test_audio_codec_preferences_keep_opus_and_g711_fallbacks():
+    from aiortc import RTCPeerConnection
+    from agent.audio_session import configure_audio_codec_preferences
+
+    async def scenario():
+        pc = RTCPeerConnection()
+        try:
+            pc.addTransceiver("audio", direction="sendrecv")
+            selected = configure_audio_codec_preferences(pc)
+            names = [name.lower() for name in selected]
+            assert "audio/opus" in names
+            assert "audio/pcmu" in names
+            assert "audio/pcma" in names
+            assert names.index("audio/opus") < names.index("audio/pcmu") < names.index("audio/pcma")
+        finally:
+            await pc.close()
+    asyncio.run(scenario())

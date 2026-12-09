@@ -22,10 +22,20 @@ def test_browser_audio_capture_enables_acoustic_echo_protection_and_stun():
     assert "Wait until the Windows host approves this authenticated session" in source
     assert 'urls:"stun:stun.l.google.com:19302"' in source
     assert "maxBitrate=28000" in source
+    assert "configureAudioPeerConnection" in source
+    assert "iceRestart:true" in source
+    assert "jitterBufferTarget=60" in source
+    assert "lossRate*600" in source
+    assert "iceCandidatePoolSize:4" in source
+    api_source = (ROOT / "frontend" / "src" / "api.ts").read_text(encoding="utf-8")
+    assert "remote-desk-pro-production.up.railway.app" in api_source
+    assert "new URL(path,API_ORIGIN)" in api_source
 
 
 def test_host_agent_uses_public_stun_configuration():
     source = (ROOT / "agent" / "host_agent.py").read_text(encoding="utf-8")
+    backend_source = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+    assert backend_source.count("build_ice_servers()") >= 2
     assert "DEFAULT_AUDIO_ICE_SERVERS" in source
     assert "AudioSession(ws, ice_servers=audio_ice_servers)" in source
     assert 'response.get("ice_servers") or DEFAULT_AUDIO_ICE_SERVERS' in source
@@ -81,3 +91,41 @@ def test_windows_one_click_script_handles_port_venv_backend_and_agent():
         "agent\\host_agent.py",
     ):
         assert required.lower() in script.lower()
+
+
+def test_turn_rest_credentials_are_short_lived_and_signed():
+    import base64
+    import hashlib
+    import hmac
+    from types import SimpleNamespace
+    from backend.config import build_ice_servers
+    config = SimpleNamespace(
+        stun_url="stun:stun.example.test:3478",
+        turn_url="turn:relay.example.test:3478,turns:relay.example.test:5349",
+        turn_username="",
+        turn_credential="",
+        turn_shared_secret="test-shared-secret",
+        turn_credential_ttl_seconds=900,
+    )
+    servers = build_ice_servers(config, now=1000)
+    assert servers[0] == {"urls": "stun:stun.example.test:3478"}
+    username = "1900:remote-desk-pro"
+    expected = base64.b64encode(hmac.new(b"test-shared-secret", username.encode(), hashlib.sha1).digest()).decode()
+    assert servers[1]["username"] == username
+    assert servers[1]["credential"] == expected
+    assert servers[2]["username"] == username
+    assert servers[2]["credential"] == expected
+
+
+def test_turn_without_credentials_is_omitted_instead_of_emitting_invalid_ice_config():
+    from types import SimpleNamespace
+    from backend.config import build_ice_servers
+    config = SimpleNamespace(
+        stun_url="stun:stun.example.test:3478",
+        turn_url="turn:relay.example.test:3478",
+        turn_username="",
+        turn_credential="",
+        turn_shared_secret="",
+        turn_credential_ttl_seconds=900,
+    )
+    assert build_ice_servers(config, now=1000) == [{"urls": "stun:stun.example.test:3478"}]

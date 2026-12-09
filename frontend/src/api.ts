@@ -24,8 +24,15 @@ function formatApiError(detail: unknown): string {
  return "Request failed. Please check your details and try again.";
 }
 
+const PRODUCTION_API_ORIGIN = "https://remote-desk-pro-production.up.railway.app";
+const configuredApiOrigin = (import.meta.env.VITE_API_BASE_URL || "").trim();
+const isLocalApiOverride = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(configuredApiOrigin);
+const API_ORIGIN = import.meta.env.PROD
+ ? (configuredApiOrigin && !isLocalApiOverride ? configuredApiOrigin : PRODUCTION_API_ORIGIN).replace(/\/$/, "")
+ : window.location.origin;
+
 export async function requestWithMethod<T>(path:string,token:string|undefined,method:string,body?:unknown):Promise<T>{
- const response=await fetch(path,{method,headers:{"Content-Type":"application/json",...(token?{Authorization:`Bearer ${token}`}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});
+ const response=await fetch(new URL(path,API_ORIGIN).toString(),{method,headers:{"Content-Type":"application/json",...(token?{Authorization:`Bearer ${token}`}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});
  let data: {detail?: unknown} & Record<string, unknown>;
  try { data = await response.json(); }
  catch { throw new Error(response.ok ? "The server returned an unreadable response." : `Request failed (HTTP ${response.status}).`); }
@@ -37,6 +44,7 @@ export async function request<T>(path:string,token?:string,body?:unknown):Promis
 }
 
 export const wsUrl=(path:string):string=>{
- const protocol=window.location.protocol==="https:"?"wss:":"ws:";
- return `${protocol}//${window.location.host}${path}`;
+ const endpoint=new URL(path,API_ORIGIN);
+ endpoint.protocol=endpoint.protocol==="https:"?"wss:":"ws:";
+ return endpoint.toString();
 };

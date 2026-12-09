@@ -15,16 +15,16 @@ from typing import Any
 log = logging.getLogger("remote-desk-agent.audio")
 
 DEFAULT_AUDIO_ICE_SERVERS = ("stun:stun.l.google.com:19302",)
-DEFAULT_INPUT_DEVICE = 1
-DEFAULT_OUTPUT_DEVICE = 4
+DEFAULT_INPUT_DEVICE = None
+DEFAULT_OUTPUT_DEVICE = None
 AUDIO_SAMPLE_RATE = 48000
 AUDIO_FRAME_SAMPLES = 960
 AUDIO_OUTPUT_CHANNELS = 2
 OPUS_MAX_AVERAGE_BITRATE = 28000
 
 
-def resolve_audio_device(sounddevice_module: Any, preferred_index: int, direction: str):
-    """Keep the configured Realtek device when valid; otherwise find a usable endpoint."""
+def audio_device_candidates(sounddevice_module: Any, direction: str, preferred_index=None):
+    """Return the OS default and all compatible endpoints in preference order."""
     channel_key = "max_input_channels" if direction == "input" else "max_output_channels"
     try:
         devices = sounddevice_module.query_devices()
@@ -32,26 +32,44 @@ def resolve_audio_device(sounddevice_module: Any, preferred_index: int, directio
             devices = [devices]
         devices = list(devices)
     except Exception:
-        return preferred_index
+        devices = []
     def usable(index):
-        return (isinstance(index, int) and 0 <= index < len(devices)
+        return (isinstance(index, int) and not isinstance(index, bool)
+                and 0 <= index < len(devices)
                 and int(devices[index].get(channel_key, 0) or 0) > 0)
-    # Prefer the machine's named Realtek endpoint, then its current OS default.
-    # Fixed device indices are only a fallback: Windows can reorder endpoints
-    # when USB/Bluetooth headsets are connected or drivers are updated.
-    for index, device in enumerate(devices):
-        if usable(index) and "realtek" in str(device.get("name", "")).casefold():
-            return index
+    ordered = []
     try:
         defaults = sounddevice_module.default.device
         default_index = defaults[0 if direction == "input" else 1]
         if usable(default_index):
-            return int(default_index)
+            ordered.append(int(default_index))
     except Exception:
         pass
-    if usable(preferred_index):
-        return preferred_index
-    return next((index for index in range(len(devices)) if usable(index)), None)
+    if usable(preferred_index) and preferred_index not in ordered:
+        ordered.append(int(preferred_index))
+    ordered.extend(i for i in range(len(devices)) if usable(i) and i not in ordered)
+    return ordered or [None]
+
+
+def resolve_audio_device(sounddevice_module: Any, preferred_index=None, direction: str = "input"):
+    """Resolve the OS default, then any compatible endpoint; never assume an index."""
+    return audio_device_candidates(sounddevice_module, direction, preferred_index)[0]
+
+
+def configure_audio_codec_preferences(peer_connection):
+    """Prefer Opus while retaining interoperable PCMU/PCMA fallbacks."""
+    try:
+        from aiortc import RTCRtpSender
+        codecs = list(RTCRtpSender.getCapabilities("audio").codecs)
+        priority = {"audio/opus": 0, "audio/pcmu": 1, "audio/pcma": 2}
+        codecs.sort(key=lambda codec: priority.get(str(codec.mimeType).lower(), 3))
+        for transceiver in peer_connection.getTransceivers():
+            if getattr(transceiver, "kind", None) == "audio":
+                transceiver.setCodecPreferences(codecs)
+        return [str(codec.mimeType) for codec in codecs]
+    except Exception:
+        log.debug("Audio codec preference API unavailable; using WebRTC defaults", exc_info=True)
+        return []
 
 
 def build_audio_rtc_configuration(ice_servers=None):
@@ -120,7 +138,7 @@ class HostMicrophoneTrack(MediaStreamTrack):
 
     kind = "audio"
 
-    def __init__(self, sounddevice_module: Any = None, device: int = DEFAULT_INPUT_DEVICE):
+    def __init__(self, sounddevice_module: Any = None, device=None):
         if MediaStreamTrack is not object:
             super().__init__()
         self.enabled = True
@@ -134,17 +152,32 @@ class HostMicrophoneTrack(MediaStreamTrack):
             if self._sounddevice is None:
                 import sounddevice as sd
                 self._sounddevice = sd
-            selected_device = resolve_audio_device(self._sounddevice, device, "input")
-            self._stream = self._sounddevice.InputStream(
-                device=selected_device, samplerate=AUDIO_SAMPLE_RATE,
-                channels=1, dtype="float32", blocksize=AUDIO_FRAME_SAMPLES,
-                latency="low", callback=self._capture_callback,
-            )
-            self._stream.start()
-            log.info("Host microphone capture started.")
+            last_error = None
+            for selected_device in audio_device_candidates(self._sounddevice, "input", device):
+                stream = None
+                try:
+                    stream = self._sounddevice.InputStream(
+                        device=selected_device, samplerate=AUDIO_SAMPLE_RATE,
+                        channels=1, dtype="float32", blocksize=AUDIO_FRAME_SAMPLES,
+                        latency="low", callback=self._capture_callback,
+                    )
+                    stream.start()
+                    self._stream = stream
+                    log.info("Host microphone capture started (device=%s).", selected_device)
+                    break
+                except Exception as exc:
+                    last_error = exc
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
+                    log.info("Microphone endpoint %s unavailable; trying fallback: %s", selected_device, exc)
+            if self._stream is None:
+                log.warning("No usable microphone endpoint; sending silence: %s", last_error or "none enumerated")
         except Exception as exc:
             self._stream = None
-            log.warning("Host microphone unavailable; sending silence: %s", exc)
+            log.warning("Microphone discovery unavailable; sending silence: %s", exc)
 
     def _capture_callback(self, indata, frames, timing, status):
         if status:
@@ -213,15 +246,17 @@ class AudioSession:
         self._output = None
         self._sounddevice = None
         self._muted = False
-        self._input_device = DEFAULT_INPUT_DEVICE
-        self._output_device = DEFAULT_OUTPUT_DEVICE
+        self._input_device = None
+        self._output_device = None
+        self._output_device_candidates = [None]
 
     def _prepare_audio_devices(self):
         if self._sounddevice is None:
             import sounddevice as sd
             self._sounddevice = sd
-        self._input_device = resolve_audio_device(self._sounddevice, DEFAULT_INPUT_DEVICE, "input")
-        self._output_device = resolve_audio_device(self._sounddevice, DEFAULT_OUTPUT_DEVICE, "output")
+        self._input_device = resolve_audio_device(self._sounddevice, direction="input")
+        self._output_device_candidates = audio_device_candidates(self._sounddevice, "output")
+        self._output_device = self._output_device_candidates[0]
 
     async def accept_offer(self, sdp: dict):
         if RTCPeerConnection is None:
@@ -230,11 +265,16 @@ class AudioSession:
         try:
             self._prepare_audio_devices()
         except Exception as exc:
-            log.warning("Audio device enumeration unavailable; using configured Windows defaults: %s", exc)
+            log.warning("Audio device discovery unavailable; continuing with best-effort defaults: %s", exc)
         self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
         self.microphone = HostMicrophoneTrack(self._sounddevice, self._input_device)
         self.microphone.enabled = not self._muted
         self.pc.addTrack(self.microphone)
+        configure_audio_codec_preferences(self.pc)
+
+        @self.pc.on("connectionstatechange")
+        async def on_connection_state_change():
+            log.info("Host audio peer connection state=%s", self.pc.connectionState if self.pc else "closed")
 
         @self.pc.on("track")
         def on_track(track):
@@ -264,11 +304,16 @@ class AudioSession:
         try:
             self._prepare_audio_devices()
         except Exception as exc:
-            log.warning("Audio device enumeration unavailable; using configured Windows defaults: %s", exc)
+            log.warning("Audio device discovery unavailable; continuing with best-effort defaults: %s", exc)
         self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
         self.microphone = HostMicrophoneTrack(self._sounddevice, self._input_device)
         self.microphone.enabled = not self._muted
         self.pc.addTrack(self.microphone)
+        configure_audio_codec_preferences(self.pc)
+
+        @self.pc.on("connectionstatechange")
+        async def on_connection_state_change():
+            log.info("Host audio peer connection state=%s", self.pc.connectionState if self.pc else "closed")
 
         @self.pc.on("track")
         def on_track(track):
@@ -342,18 +387,40 @@ class AudioSession:
                 break
 
     def _write_output(self, samples):
-        try:
-            if self._output is None:
-                self._output = self._sounddevice.OutputStream(
-                    device=self._output_device, samplerate=AUDIO_SAMPLE_RATE,
-                    channels=AUDIO_OUTPUT_CHANNELS, dtype="float32", blocksize=AUDIO_FRAME_SAMPLES,
-                    latency="low",
-                )
-                self._output.start()
-            self._output.write(samples)
-        except Exception as exc:
-            log.warning("Host audio output device failed; dropping audio: %s", exc)
-            self._close_output()
+        import numpy as np
+        candidates = list(self._output_device_candidates or [self._output_device, None])
+        if self._output_device is not None and self._output_device not in candidates:
+            candidates.insert(0, self._output_device)
+        last_error = None
+        for device_index in candidates:
+            try:
+                if self._output is None or getattr(self, "_active_output_device", None) != device_index:
+                    self._close_output()
+                    info = None
+                    try:
+                        info = self._sounddevice.query_devices(device_index) if device_index is not None else None
+                    except Exception:
+                        pass
+                    max_channels = int((info or {}).get("max_output_channels", 2) or 2)
+                    channels = 2 if max_channels >= 2 else 1
+                    output = self._sounddevice.OutputStream(
+                        device=device_index, samplerate=AUDIO_SAMPLE_RATE,
+                        channels=channels, dtype="float32", blocksize=AUDIO_FRAME_SAMPLES,
+                        latency="low",
+                    )
+                    output.start()
+                    self._output = output
+                    self._active_output_device = device_index
+                    self._active_output_channels = channels
+                    self._output_device = device_index
+                payload = samples if self._active_output_channels == 2 else np.mean(samples, axis=1, keepdims=True)
+                self._output.write(payload)
+                return
+            except Exception as exc:
+                last_error = exc
+                log.info("Speaker endpoint %s unavailable; trying fallback: %s", device_index, exc)
+                self._close_output()
+        log.warning("No usable speaker endpoint; incoming audio is being discarded: %s", last_error)
 
     def _close_output(self):
         output, self._output = self._output, None

@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
-from .config import settings
+from .config import settings, build_ice_servers
 from .database import SessionLocal, init_db, User, Device, AuditEvent, CommunityWorkflow, SavedWorkflow, verify_database_connection, DATABASE_KIND
 from .security import hash_secret, verify_secret, issue_token, read_token, new_device_id, new_dynamic_password
 
@@ -294,9 +294,7 @@ def connect(data: ConnectIn, request: Request, authorization: str | None = Heade
     db.commit()
     token = issue_token(f"viewer:{user.id}:{device.device_id}", user.role, settings.session_ttl_seconds)
     audit(db, "session.requested", user.id, device.device_id)
-    ice_servers = [{"urls":settings.stun_url}]
-    if settings.turn_url:
-        ice_servers.append({"urls":settings.turn_url,"username":settings.turn_username,"credential":settings.turn_credential})
+    ice_servers = build_ice_servers()
     return {"session_token":token,"device_id":device.device_id,"ice_servers":ice_servers}
 
 @app.post("/api/devices/refresh-session")
@@ -925,9 +923,7 @@ async def host_socket(ws: WebSocket, device_id: str):
                 pass
         device.online = True
         db.commit()
-        ice_servers = [{"urls": settings.stun_url}]
-        if settings.turn_url:
-            ice_servers.append({"urls": settings.turn_url, "username": settings.turn_username, "credential": settings.turn_credential})
+        ice_servers = build_ice_servers()
         await ws.send_json({"type":"connected","device_id":device_id,"ice_servers":ice_servers})
         await hub.relay(device_id, ws, json.dumps({"type":"host_online"}))
         # A viewer may already be waiting while this host reconnects.
