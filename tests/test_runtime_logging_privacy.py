@@ -1,5 +1,7 @@
 """Regression checks for host runtime logging and persistent privacy mode."""
 import logging
+import sys
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from agent.runtime_logging import configure_runtime_logging
@@ -14,7 +16,10 @@ def test_runtime_logging_creates_flushed_file_and_console_handlers(tmp_path):
     assert path == tmp_path / "agent_runtime.log"
     assert path.is_file()
     assert "runtime-log-regression-marker" in path.read_text(encoding="utf-8")
-    assert any(isinstance(handler, logging.StreamHandler) for handler in logger.handlers)
+    assert any(isinstance(handler, RotatingFileHandler) for handler in logger.handlers)
+    assert any(isinstance(handler, logging.StreamHandler) and handler.stream is sys.stdout
+               for handler in logger.handlers)
+    configure_runtime_logging(Path.cwd() / "logs")
 
 
 def test_privacy_overlay_is_multi_monitor_and_capture_excluded():
@@ -49,3 +54,10 @@ def test_host_and_desktop_gui_share_project_runtime_log():
     assert "configure_runtime_logging()" in host
     assert "configure_runtime_logging()" in desktop
     assert "agent_runtime.log" in Path("agent/runtime_logging.py").read_text(encoding="utf-8")
+
+def test_audio_session_logs_all_peer_state_transitions():
+    source = Path("agent/audio_session.py").read_text(encoding="utf-8")
+    assert '@pc.on("iceconnectionstatechange")' in source
+    assert '@pc.on("connectionstatechange")' in source
+    assert '@pc.on("signalingstatechange")' in source
+    assert '@pc.on("icegatheringstatechange")' in source
