@@ -13,9 +13,15 @@ _LOGGER_NAME = "remote-desk-agent"
 _HANDLER_MARKER = "_remote_desk_runtime_handler"
 
 
+def _default_log_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "logs"
+    return Path(__file__).resolve().parents[1] / "logs"
+
+
 def configure_runtime_logging(log_dir: str | os.PathLike | None = None) -> Path:
     """Configure one flushed file + console handler; safe to call from GUI and agent."""
-    target_dir = Path(log_dir or os.getenv("RDP_LOG_DIR") or (Path.cwd() / "logs")).expanduser()
+    target_dir = Path(log_dir or os.getenv("RDP_LOG_DIR") or _default_log_dir()).expanduser()
     target_dir.mkdir(parents=True, exist_ok=True)
     log_path = target_dir / "agent_runtime.log"
     formatter = logging.Formatter(
