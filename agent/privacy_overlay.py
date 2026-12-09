@@ -230,11 +230,20 @@ class PrivacyBanner:
         return user32
 
     @staticmethod
+    def _handle_value(hwnd) -> int:
+        """Normalize Win32 handles returned as either ints or ctypes wrappers."""
+        return int(getattr(hwnd, "value", hwnd) or 0)
+
+    @staticmethod
     def _top_level_hwnd(window) -> int:
         user32 = PrivacyBanner._user32()
         child = wintypes.HWND(int(window.winfo_id()))
-        hwnd = user32.GetAncestor(child, 2) or user32.GetParent(child) or child
-        return int(hwnd.value or 0)
+        hwnd = user32.GetAncestor(child, 2)
+        if not PrivacyBanner._handle_value(hwnd):
+            hwnd = user32.GetParent(child)
+        if not PrivacyBanner._handle_value(hwnd):
+            hwnd = child
+        return PrivacyBanner._handle_value(hwnd)
 
     def _configure_window(self, window, rectangle: tuple[int, int, int, int]) -> int:
         left, top, width, height = rectangle
@@ -257,13 +266,13 @@ class PrivacyBanner:
             )
             affinity_ok = bool(user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
             if not affinity_ok:
-                self._affinity_failures.append(int(hwnd.value or 0))
+                self._affinity_failures.append(self._handle_value(hwnd))
                 error = ctypes.get_last_error()
                 log.error("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed hwnd=%s winerror=%s", hwnd, error)
             else:
                 log.info("Privacy curtain capture exclusion applied hwnd=%s", hwnd)
         except Exception:
-            self._affinity_failures.append(int(hwnd))
+            self._affinity_failures.append(self._handle_value(hwnd))
             log.exception("Could not fully configure privacy curtain hwnd=%s", hwnd)
         return hwnd
 
