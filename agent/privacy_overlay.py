@@ -1,30 +1,54 @@
-"""Visible privacy overlay with a best-effort global Windows emergency unlock."""
-
+"""Persistent multi-monitor privacy curtain for Windows hosts."""
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import threading
 import tkinter as tk
 from ctypes import wintypes
 from typing import Callable, Optional
 
+log = logging.getLogger("remote-desk-agent.privacy")
+
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
-SS_BLACKRECT = 0x00000004  # Win32 STATIC-control opaque-black fill style.
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x08000000
+WS_EX_LAYERED = 0x00080000
 HWND_TOPMOST = -1
 SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
 SWP_FRAMECHANGED = 0x0020
+SWP_NOMOVE = 0x0002
+SWP_NOSIZE = 0x0001
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
 EMERGENCY_HOTKEY_ID = 0x5244
 EMERGENCY_HOTKEY_MODIFIERS = 0x0002 | 0x0001 | 0x0004
+EMERGENCY_HOTKEY_KEY = ord("U")
+
+
+def _monitor_rectangles() -> list[tuple[int, int, int, int]]:
+    """Return each physical monitor rectangle, not the combined virtual desktop."""
+    try:
+        import mss
+        with mss.mss() as capture:
+            rectangles = []
+            for monitor in capture.monitors[1:]:
+                left, top = int(monitor["left"]), int(monitor["top"])
+                width, height = int(monitor["width"]), int(monitor["height"])
+                if width > 0 and height > 0:
+                    rectangles.append((left, top, width, height))
+            if rectangles:
+                return rectangles
+    except Exception:
+        log.warning("Could not enumerate physical monitors; falling back to the primary display", exc_info=True)
+    user32 = ctypes.windll.user32
+    return [(0, 0, int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1)))]
 
 
 class PrivacyBanner:
-    """Manage a visible tkinter privacy overlay and emergency unlock shortcut."""
+    """Manage a solid-black topmost window on every monitor and an emergency unlock."""
 
     def __init__(
         self,
@@ -36,38 +60,40 @@ class PrivacyBanner:
         self._active = False
         self._mode = "black"
         self._root = None
-        self._hwnd = 0
+        self._windows: list[tk.Misc] = []
+        self._hwnds: list[int] = []
         self._thread = None
         self._ready = threading.Event()
         self._stop_flag = threading.Event()
         self._stopped = self._stop_flag
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._hotkey_thread = None
         self._hotkey_thread_id = None
+        self._affinity_failures: list[int] = []
 
     def start(self, mode: str = "black", **kwargs) -> bool:
         if os.name != "nt":
             return False
         with self._lock:
-            self._mode = mode if mode in ("black", "banner") else "black"
-            if self._active:
+            if self._active and self._thread and self._thread.is_alive():
+                self._mode = mode if mode in ("black", "banner") else "black"
                 return True
+            self._mode = mode if mode in ("black", "banner") else "black"
             self._active = True
             self._ready.clear()
             self._stop_flag.clear()
-            self._thread = threading.Thread(target=self._run_tk, daemon=True)
+            self._thread = threading.Thread(target=self._run_tk, name="RDPPrivacyCurtain", daemon=True)
             self._thread.start()
-            if os.name == "nt":
-                self._hotkey_thread = threading.Thread(
-                    target=self._run_hotkey_listener,
-                    name="privacy-emergency-hotkey",
-                    daemon=True,
-                )
-                self._hotkey_thread.start()
-        if not self._ready.wait(timeout=1.5):
+            self._hotkey_thread = threading.Thread(
+                target=self._run_hotkey_listener, name="privacy-emergency-hotkey", daemon=True
+            )
+            self._hotkey_thread.start()
+        if not self._ready.wait(timeout=4.0):
+            log.error("Privacy curtain startup timed out")
             self.stop()
             return False
-        return self._active
+        with self._lock:
+            return bool(self._active and self._hwnds)
 
     def enable(self, mode: str = "black", **kwargs) -> bool:
         return self.start(mode=mode, **kwargs)
@@ -82,19 +108,16 @@ class PrivacyBanner:
         try:
             ctypes.windll.user32.PostThreadMessageW(thread_id, WM_QUIT, 0, 0)
         except Exception:
-            pass
+            log.debug("Could not stop privacy hotkey listener", exc_info=True)
 
     def stop(self) -> bool:
         with self._lock:
-            if not self._active:
-                self._stop_flag.set()
-                self._signal_hotkey_stop()
-                return False
+            was_active = self._active
             self._active = False
             self._stop_flag.set()
             root = self._root
+            worker = self._thread
             self._root = None
-            self._hwnd = 0
         self._signal_hotkey_stop()
         if root is not None:
             try:
@@ -103,8 +126,10 @@ class PrivacyBanner:
                 try:
                     root.destroy()
                 except Exception:
-                    pass
-        return True
+                    log.debug("Privacy curtain window destroy failed", exc_info=True)
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(timeout=3.0)
+        return was_active
 
     def disable(self) -> bool:
         return self.stop()
@@ -124,7 +149,15 @@ class PrivacyBanner:
 
     @property
     def hwnd(self) -> int:
-        return self._hwnd
+        return self._hwnds[0] if self._hwnds else 0
+
+    @property
+    def hwnds(self) -> tuple[int, ...]:
+        return tuple(self._hwnds)
+
+    @property
+    def affinity_failures(self) -> tuple[int, ...]:
+        return tuple(self._affinity_failures)
 
     def _trigger_unlock(self, _event=None):
         self.stop()
@@ -132,125 +165,136 @@ class PrivacyBanner:
             try:
                 self._on_unlock()
             except Exception:
-                pass
+                log.exception("Emergency privacy unlock callback failed")
         return "break"
 
     def _run_hotkey_listener(self) -> None:
-        """Register and process the global shortcut on its own Win32 message thread."""
         if os.name != "nt":
             return
-
         user32 = None
         registered = False
         try:
             user32 = ctypes.windll.user32
             kernel32 = ctypes.windll.kernel32
             self._hotkey_thread_id = int(kernel32.GetCurrentThreadId())
-
-            # Force creation of this thread's message queue before stop() can post WM_QUIT.
             msg = wintypes.MSG()
             user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
             if self._stop_flag.is_set():
                 return
-
-            registered = bool(user32.RegisterHotKey(None, 0x5244, 0x0002 | 0x0001 | 0x0004, ord("U")))
+            registered = bool(user32.RegisterHotKey(
+                None, EMERGENCY_HOTKEY_ID, EMERGENCY_HOTKEY_MODIFIERS, EMERGENCY_HOTKEY_KEY
+            ))
             if not registered:
+                log.warning("Privacy emergency hotkey Ctrl+Alt+Shift+U could not be registered")
                 return
-
+            log.info("Privacy emergency unlock shortcut registered: Ctrl+Alt+Shift+U")
             while not self._stop_flag.is_set():
                 result = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
                 if result <= 0:
                     break
-                if msg.message == 0x0312 and msg.wParam == 0x5244:
-                    self._stop_flag.set()
+                if msg.message == WM_HOTKEY and msg.wParam == EMERGENCY_HOTKEY_ID:
+                    log.warning("Privacy curtain emergency unlock shortcut pressed")
                     self._trigger_unlock()
                     break
         except Exception:
-            # The overlay remains usable if the OS, desktop, or shortcut API is unavailable.
-            pass
+            log.exception("Privacy emergency hotkey listener failed")
         finally:
             if registered and user32 is not None:
                 try:
-                    user32.UnregisterHotKey(None, 0x5244)
+                    user32.UnregisterHotKey(None, EMERGENCY_HOTKEY_ID)
                 except Exception:
-                    pass
+                    log.debug("Privacy hotkey unregister failed", exc_info=True)
             self._hotkey_thread_id = None
+
+    @staticmethod
+    def _top_level_hwnd(window) -> int:
+        user32 = ctypes.windll.user32
+        child = int(window.winfo_id())
+        hwnd = int(user32.GetAncestor(child, 2) or user32.GetParent(child) or child)
+        return hwnd
+
+    def _configure_window(self, window, rectangle: tuple[int, int, int, int]) -> int:
+        left, top, width, height = rectangle
+        window.overrideredirect(True)
+        window.attributes("-topmost", True)
+        window.configure(bg="#000000")
+        window.geometry(f"{width}x{height}{left:+d}{top:+d}")
+        window.update_idletasks()
+        window.deiconify()
+        window.lift()
+        hwnd = self._top_level_hwnd(window)
+        user32 = ctypes.windll.user32
+        try:
+            ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE | WS_EX_LAYERED)
+            user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x0002)
+            user32.SetWindowPos(
+                hwnd, HWND_TOPMOST, left, top, width, height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+            )
+            affinity_ok = bool(user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+            if not affinity_ok:
+                self._affinity_failures.append(hwnd)
+                error = ctypes.get_last_error()
+                log.error("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed hwnd=%s winerror=%s", hwnd, error)
+            else:
+                log.info("Privacy curtain capture exclusion applied hwnd=%s", hwnd)
+        except Exception:
+            self._affinity_failures.append(hwnd)
+            log.exception("Could not fully configure privacy curtain hwnd=%s", hwnd)
+        return hwnd
+
+    def _enforce_topmost(self) -> None:
+        if self._stop_flag.is_set():
+            return
+        user32 = ctypes.windll.user32
+        for hwnd in tuple(self._hwnds):
+            try:
+                user32.SetWindowPos(
+                    hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE,
+                )
+            except Exception:
+                log.debug("Could not reassert privacy topmost state hwnd=%s", hwnd, exc_info=True)
+        root = self._root
+        if root is not None:
+            root.after(750, self._enforce_topmost)
 
     def _run_tk(self) -> None:
         root = None
         try:
             root = tk.Tk()
             self._root = root
-            # Keep the root unmapped until its non-activating Win32 style is installed.
-            if os.name == "nt":
-                root.withdraw()
-            root.overrideredirect(True)
-            root.attributes("-topmost", True)
-            root.configure(bg="#000000")
-
-            if os.name == "nt":
-                try:
-                    user32 = ctypes.windll.user32
-                    vx = user32.GetSystemMetrics(76)
-                    vy = user32.GetSystemMetrics(77)
-                    vw = user32.GetSystemMetrics(78) or root.winfo_screenwidth()
-                    vh = user32.GetSystemMetrics(79) or root.winfo_screenheight()
-                    root.geometry(f"{vw}x{vh}+{vx}+{vy}")
-                    root.update_idletasks()
-                    try:
-                        hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
-                        self._hwnd = int(hwnd)
-                        # Prevent activation/focus stealing when the blackout window appears.
-                        WS_EX_TRANSPARENT = 0x00000020
-                        ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-                        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)
-                        # Let Tk track the window as visible after the non-activating style is active.
-                        root.deiconify()
-                        try:
-                            WS_EX_LAYERED = 0x00080000
-                            ex_cur = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-                            if not (ex_cur & WS_EX_LAYERED):
-                                user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_cur | WS_EX_LAYERED)
-                            user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x0002)
-                        except Exception:
-                            pass
-                        user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
-                        user32.SetWindowPos(
-                            hwnd,
-                            HWND_TOPMOST,
-                            vx,
-                            vy,
-                            vw,
-                            vh,
-                            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
-                        )
-                    except Exception:
-                        pass
-                except Exception:
-                    root.geometry(
-                        f"{root.winfo_screenwidth()}x{root.winfo_screenheight()}+0+0"
-                    )
-            else:
-                root.geometry(
-                    f"{root.winfo_screenwidth()}x{root.winfo_screenheight()}+0+0"
-                )
-
+            root.withdraw()
+            rectangles = _monitor_rectangles()
+            windows: list[tk.Misc] = []
+            for index, rectangle in enumerate(rectangles):
+                window = root if index == 0 else tk.Toplevel(root)
+                self._configure_window(window, rectangle)
+                windows.append(window)
+            with self._lock:
+                self._windows = windows
+                self._hwnds = [self._top_level_hwnd(window) for window in windows]
             root.bind_all("<Control-Alt-Shift-U>", self._trigger_unlock)
             root.bind_all("<Control-Alt-Shift-u>", self._trigger_unlock)
+            root.after(750, self._enforce_topmost)
+            log.info("Privacy curtain active on %s monitor(s); affinity_failures=%s",
+                     len(self._hwnds), len(self._affinity_failures))
             self._ready.set()
             root.mainloop()
         except Exception:
-            # Tk may be unavailable in headless sessions; never crash the host agent.
+            log.exception("Privacy curtain UI failed")
             self._stop_flag.set()
-            self._signal_hotkey_stop()
         finally:
             self._ready.set()
             with self._lock:
                 self._active = False
                 self._root = None
-                self._hwnd = 0
+                self._windows = []
+                self._hwnds = []
             self._stop_flag.set()
             self._signal_hotkey_stop()
+            log.info("Privacy curtain UI thread stopped")
 
 
 PrivacyOverlayManager = PrivacyBanner
