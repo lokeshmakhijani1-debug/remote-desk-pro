@@ -234,6 +234,26 @@ class SessionRecorder:
                     if isinstance(anchor, dict):
                         safe_anchor = {key: str(anchor[key])[:100] for key in ("name", "role", "text")
                                        if isinstance(anchor.get(key), str) and anchor[key].strip()}
+                        # Icon-only named UIA buttons may use a tiny grayscale patch as a last resort.
+                        if safe_anchor.get("role", "").casefold() == "button" and not safe_anchor.get("name") and not safe_anchor.get("text"):
+                            try:
+                                import base64
+                                from io import BytesIO
+                                from PIL import ImageStat
+                                px, py = round(float(x) * screen_width), round(float(y) * screen_height)
+                                left, top = max(0, px - 16), max(0, py - 16)
+                                right, bottom = min(screen_width, px + 16), min(screen_height, py + 16)
+                                if right - left == 32 and bottom - top == 32:
+                                    patch = pyautogui.screenshot(region=(left, top, 32, 32)).convert("L")
+                                    if max(ImageStat.Stat(patch).stddev) >= 3:
+                                        patch = patch.resize((48, 48))
+                                        buffer = BytesIO()
+                                        patch.save(buffer, format="PNG", optimize=True)
+                                        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+                                        if len(encoded) <= 65536:
+                                            safe_anchor["template_png"] = encoded
+                            except Exception:
+                                pass
                         if safe_anchor:
                             item["anchor"] = safe_anchor
             except Exception:
