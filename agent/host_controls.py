@@ -119,8 +119,7 @@ _PRIVACY_LOCK_TIMER = None
 def _schedule_privacy_input_timeout(timeout_seconds):
     global _PRIVACY_LOCK_TIMER
     with _PRIVACY_LOCK:
-        previous = _PRIVACY_LOCK_TIMER
-        _PRIVACY_LOCK_TIMER = None
+        previous, _PRIVACY_LOCK_TIMER = _PRIVACY_LOCK_TIMER, None
     if previous is not None:
         previous.cancel()
     if timeout_seconds is None:
@@ -139,7 +138,7 @@ def set_privacy_input_locked(
     enabled: bool, on_emergency_unlock=None, timeout_seconds: int | None = None
 ) -> bool:
     """Suppress physical input but pass injected remote input; Ctrl+Alt+Shift+U unlocks."""
-    global _PRIVACY_LOCK_RELEASE, _PRIVACY_LOCK_THREAD, _PRIVACY_LOCKED
+    global _PRIVACY_LOCK_RELEASE, _PRIVACY_LOCK_THREAD, _PRIVACY_LOCKED, _PRIVACY_LOCK_TIMER
     if os.name != "nt":
         return False
 
@@ -163,143 +162,143 @@ def set_privacy_input_locked(
         return worker is None or not worker.is_alive()
 
     with _PRIVACY_LOCK:
-        if _PRIVACY_LOCKED and _PRIVACY_LOCK_THREAD is not None and _PRIVACY_LOCK_THREAD.is_alive():
-            already_locked = True
-        else:
-            already_locked = False
+        already_locked = bool(
+            _PRIVACY_LOCKED and _PRIVACY_LOCK_THREAD is not None
+            and _PRIVACY_LOCK_THREAD.is_alive()
+        )
         if not already_locked:
             ready = threading.Event()
-        release = threading.Event()
-        result = {"installed": False, "error": None}
+            release = threading.Event()
+            result = {"installed": False, "error": None}
 
-        def hook_worker():
-            global _PRIVACY_LOCK_RELEASE, _PRIVACY_LOCK_THREAD, _PRIVACY_LOCKED
-            import ctypes
-            from ctypes import wintypes
+            def hook_worker():
+                global _PRIVACY_LOCK_RELEASE, _PRIVACY_LOCK_THREAD, _PRIVACY_LOCKED, _PRIVACY_LOCK_TIMER
+                import ctypes
+                from ctypes import wintypes
 
-            user32 = ctypes.WinDLL("user32", use_last_error=True)
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            thread_id = int(kernel32.GetCurrentThreadId())
-            keyboard_hook = None
-            mouse_hook = None
-            pressed = set()
-            callback_fired = threading.Event()
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                thread_id = int(kernel32.GetCurrentThreadId())
+                keyboard_hook = None
+                mouse_hook = None
+                pressed = set()
+                callback_fired = threading.Event()
 
-            class KBDLLHOOKSTRUCT(ctypes.Structure):
-                _fields_ = [
-                    ("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD),
-                    ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
-                    ("dwExtraInfo", ctypes.c_size_t),
+                class KBDLLHOOKSTRUCT(ctypes.Structure):
+                    _fields_ = [
+                        ("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD),
+                        ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                        ("dwExtraInfo", ctypes.c_size_t),
+                    ]
+
+                class MSLLHOOKSTRUCT(ctypes.Structure):
+                    _fields_ = [
+                        ("pt", wintypes.POINT), ("mouseData", wintypes.DWORD),
+                        ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                        ("dwExtraInfo", ctypes.c_size_t),
+                    ]
+
+                hook_proc_type = ctypes.WINFUNCTYPE(
+                    ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
+                )
+                user32.SetWindowsHookExW.argtypes = [
+                    ctypes.c_int, hook_proc_type, ctypes.c_void_p, wintypes.DWORD
                 ]
-
-            class MSLLHOOKSTRUCT(ctypes.Structure):
-                _fields_ = [
-                    ("pt", wintypes.POINT), ("mouseData", wintypes.DWORD),
-                    ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
-                    ("dwExtraInfo", ctypes.c_size_t),
+                user32.SetWindowsHookExW.restype = ctypes.c_void_p
+                user32.CallNextHookEx.argtypes = [
+                    ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
                 ]
+                user32.CallNextHookEx.restype = ctypes.c_ssize_t
+                user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+                user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+                user32.GetMessageW.argtypes = [
+                    ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT
+                ]
+                user32.GetMessageW.restype = ctypes.c_int
+                user32.PeekMessageW.argtypes = [
+                    ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT,
+                    wintypes.UINT, wintypes.UINT
+                ]
+                kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+                kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+                call_next = user32.CallNextHookEx
 
-            hook_proc_type = ctypes.WINFUNCTYPE(
-                ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
-            )
-            user32.SetWindowsHookExW.argtypes = [
-                ctypes.c_int, hook_proc_type, ctypes.c_void_p, wintypes.DWORD
-            ]
-            user32.SetWindowsHookExW.restype = ctypes.c_void_p
-            user32.CallNextHookEx.argtypes = [
-                ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
-            ]
-            user32.CallNextHookEx.restype = ctypes.c_ssize_t
-            user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
-            user32.UnhookWindowsHookEx.restype = wintypes.BOOL
-            user32.GetMessageW.argtypes = [
-                ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT
-            ]
-            user32.GetMessageW.restype = ctypes.c_int
-            user32.PeekMessageW.argtypes = [
-                ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT
-            ]
-            kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
-            kernel32.GetModuleHandleW.restype = ctypes.c_void_p
-            call_next = user32.CallNextHookEx
+                def next_hook(hook, code, message, data):
+                    return call_next(hook, code, message, data)
 
-            def next_hook(hook, code, message, data):
-                return call_next(hook, code, message, data)
+                def keyboard_proc(code, message, data):
+                    if code < 0:
+                        return next_hook(keyboard_hook, code, message, data)
+                    item = ctypes.cast(data, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                    vk = int(item.vkCode)
+                    if item.flags & (0x10 | 0x02):  # injected events must reach the remote target
+                        return next_hook(keyboard_hook, code, message, data)
+                    is_down = message in (0x0100, 0x0104)
+                    is_up = message in (0x0101, 0x0105)
+                    if is_down:
+                        pressed.add(vk)
+                        control_down = bool(pressed.intersection({0x11, 0xA2, 0xA3}))
+                        alt_down = bool(pressed.intersection({0x12, 0xA4, 0xA5}))
+                        shift_down = bool(pressed.intersection({0x10, 0xA0, 0xA1}))
+                        if vk == 0x55 and control_down and alt_down and shift_down:
+                            if not callback_fired.is_set():
+                                callback_fired.set()
+                                release.set()
+                                user32.PostThreadMessageW(thread_id, 0x0012, 0, 0)
+                                if callable(on_emergency_unlock):
+                                    threading.Thread(
+                                        target=on_emergency_unlock,
+                                        name="RDPPrivacyEmergencyUnlock",
+                                        daemon=True,
+                                    ).start()
+                            return 1
+                    elif is_up:
+                        pressed.discard(vk)
+                    return 1  # swallow physical keyboard input
 
-            def keyboard_proc(code, message, data):
-                if code < 0:
-                    return next_hook(keyboard_hook, code, message, data)
-                item = ctypes.cast(data, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                vk = int(item.vkCode)
-                if item.flags & 0x10:  # LLKHF_INJECTED: remote SendInput must pass.
-                    return next_hook(keyboard_hook, code, message, data)
-                is_down = message in (0x0100, 0x0104)
-                is_up = message in (0x0101, 0x0105)
-                if is_down:
-                    pressed.add(vk)
-                    control_down = bool(pressed.intersection({0x11, 0xA2, 0xA3}))
-                    alt_down = bool(pressed.intersection({0x12, 0xA4, 0xA5}))
-                    shift_down = bool(pressed.intersection({0x10, 0xA0, 0xA1}))
-                    if vk == 0x55 and control_down and alt_down and shift_down:
-                        if not callback_fired.is_set():
-                            callback_fired.set()
-                            release.set()
-                            user32.PostThreadMessageW(thread_id, 0x0012, 0, 0)
-                            if callable(on_emergency_unlock):
-                                threading.Thread(
-                                    target=on_emergency_unlock,
-                                    name="RDPPrivacyEmergencyUnlock",
-                                    daemon=True,
-                                ).start()
-                        return 1
-                elif is_up:
-                    pressed.discard(vk)
-                # Swallow every non-injected physical key while privacy mode is on.
-                return 1
+                def mouse_proc(code, message, data):
+                    if code < 0:
+                        return next_hook(mouse_hook, code, message, data)
+                    item = ctypes.cast(data, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                    if item.flags & 0x03:  # LLMHF_INJECTED / lower-integrity injected
+                        return next_hook(mouse_hook, code, message, data)
+                    return 1  # swallow physical mouse input
 
-            def mouse_proc(code, message, data):
-                if code < 0:
-                    return next_hook(mouse_hook, code, message, data)
-                item = ctypes.cast(data, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-                if item.flags & 0x01:  # LLMHF_INJECTED: remote mouse events pass.
-                    return next_hook(mouse_hook, code, message, data)
-                return 1
-
-            keyboard_callback = hook_proc_type(keyboard_proc)
-            mouse_callback = hook_proc_type(mouse_proc)
-            try:
-                msg = wintypes.MSG()
-                user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
-                module = kernel32.GetModuleHandleW(None)
-                keyboard_hook = user32.SetWindowsHookExW(13, keyboard_callback, module, 0)
-                mouse_hook = user32.SetWindowsHookExW(14, mouse_callback, module, 0)
-                if not keyboard_hook or not mouse_hook:
-                    result["error"] = ctypes.get_last_error()
-                    raise OSError(result["error"], "Could not install privacy input hooks")
-                result["installed"] = True
-                ready.set()
-                while not release.is_set():
-                    code = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
-                    if code <= 0:
-                        break
-            except Exception as exc:
-                result["error"] = str(exc)
-            finally:
-                ready.set()
-                if keyboard_hook:
-                    user32.UnhookWindowsHookEx(keyboard_hook)
-                if mouse_hook:
-                    user32.UnhookWindowsHookEx(mouse_hook)
-                with _PRIVACY_LOCK:
-                    if _PRIVACY_LOCK_RELEASE is release:
-                        _PRIVACY_LOCKED = False
-                        _PRIVACY_LOCK_RELEASE = None
-                        _PRIVACY_LOCK_THREAD = None
-                        timer, _PRIVACY_LOCK_TIMER = _PRIVACY_LOCK_TIMER, None
-                    else:
-                        timer = None
-                if timer is not None and timer is not threading.current_thread():
-                    timer.cancel()
+                keyboard_callback = hook_proc_type(keyboard_proc)
+                mouse_callback = hook_proc_type(mouse_proc)
+                try:
+                    msg = wintypes.MSG()
+                    user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+                    module = kernel32.GetModuleHandleW(None)
+                    keyboard_hook = user32.SetWindowsHookExW(13, keyboard_callback, module, 0)
+                    mouse_hook = user32.SetWindowsHookExW(14, mouse_callback, module, 0)
+                    if not keyboard_hook or not mouse_hook:
+                        result["error"] = ctypes.get_last_error()
+                        raise OSError(result["error"], "Could not install privacy input hooks")
+                    result["installed"] = True
+                    ready.set()
+                    while not release.is_set():
+                        code = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                        if code <= 0:
+                            break
+                except Exception as exc:
+                    result["error"] = str(exc)
+                finally:
+                    ready.set()
+                    if keyboard_hook:
+                        user32.UnhookWindowsHookEx(keyboard_hook)
+                    if mouse_hook:
+                        user32.UnhookWindowsHookEx(mouse_hook)
+                    with _PRIVACY_LOCK:
+                        if _PRIVACY_LOCK_RELEASE is release:
+                            _PRIVACY_LOCKED = False
+                            _PRIVACY_LOCK_RELEASE = None
+                            _PRIVACY_LOCK_THREAD = None
+                            timer, _PRIVACY_LOCK_TIMER = _PRIVACY_LOCK_TIMER, None
+                        else:
+                            timer = None
+                    if timer is not None and timer is not threading.current_thread():
+                        timer.cancel()
 
             worker = threading.Thread(target=hook_worker, name="RDPPrivacyInputFilter", daemon=True)
             _PRIVACY_LOCK_RELEASE = release
@@ -314,6 +313,12 @@ def set_privacy_input_locked(
         return False
     if not result["installed"]:
         release.set()
+        try:
+            import ctypes
+            if worker.ident:
+                ctypes.windll.user32.PostThreadMessageW(worker.ident, 0x0012, 0, 0)
+        except Exception:
+            pass
         worker.join(timeout=1)
         return False
     with _PRIVACY_LOCK:
