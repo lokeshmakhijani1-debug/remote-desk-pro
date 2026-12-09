@@ -998,7 +998,45 @@ async def run_once(args, stop_event=None):
                         set_status("Connection denied by host")
                 elif message.get("type") == "workflow_resume":
                     workflow_resume_event.set()
-                    await ws.send(json.dumps({"type":"workflow_replay_status","status":"resumed","detail":"Workflow resume signal received."}))
+                    if workflow_replay_task is not None and not workflow_replay_task.done():
+                        await ws.send(json.dumps({"type":"workflow_replay_status","status":"resumed","detail":"Workflow resume signal received."}))
+                    else:
+                        try:
+                            resume_workflow_id = int(message.get("workflow_id", 0))
+                            resume_run_id = str(message.get("run_id", ""))[:80]
+                            replay_engine = WorkflowReplayEngine()
+                            resume_target = replay_engine.root / ("workflow_remote_" + str(resume_workflow_id) + ".json")
+                            if resume_workflow_id <= 0 or not resume_run_id or not resume_target.is_file():
+                                raise ValueError("No matching interrupted workflow was found on this host.")
+                            workflow_replay_cancel.clear()
+                            resume_variables = message.get("variables") if isinstance(message.get("variables"), dict) else {}
+                            resume_batch = message.get("batch_records") if isinstance(message.get("batch_records"), list) else None
+                            resume_csv = message.get("csv_data") if isinstance(message.get("csv_data"), str) else None
+                            async def execute_resumed_workflow(engine, workflow_path, wid, rid, vars_data, rows_data, csv_data):
+                                try:
+                                    result = await asyncio.to_thread(
+                                        engine.replay, workflow_path, cancel_event=workflow_replay_cancel,
+                                        popup_handler=dismiss_common_popups, variables=vars_data,
+                                        batch_records=rows_data, csv_text=csv_data, workflow_id=wid,
+                                        run_id=rid, resume=True, resume_event=workflow_resume_event,
+                                        status_callback=report_workflow_status)
+                                    detail = "Workflow resumed: " + str(int(result.get("executed", 0))) + " steps."
+                                    if result.get("cancelled"):
+                                        detail = "Workflow resume stopped after " + str(int(result.get("executed", 0))) + " steps."
+                                except Exception as exc:
+                                    detail = "Workflow resume failed: " + str(exc)[:180]
+                                    result = {}
+                                finally:
+                                    if not result.get("cancelled", False):
+                                        workflow_path.unlink(missing_ok=True)
+                                if streaming.is_set():
+                                    await ws.send(json.dumps({"type":"workflow_replay_status","detail":detail}))
+                            workflow_replay_task = asyncio.create_task(execute_resumed_workflow(
+                                replay_engine, resume_target, resume_workflow_id, resume_run_id,
+                                resume_variables, resume_batch, resume_csv))
+                            await ws.send(json.dumps({"type":"workflow_replay_status","status":"resuming","detail":"Interrupted workflow checkpoint found; resuming from the next unfinished step."}))
+                        except Exception as exc:
+                            await ws.send(json.dumps({"type":"workflow_replay_status","status":"resume_unavailable","detail":str(exc)[:180]}))
                 elif message.get("type") == "workflow_run" and streaming.is_set():
                     try:
                         workflow_id = int(message.get("workflow_id", 0))
