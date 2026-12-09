@@ -172,3 +172,18 @@ def test_audio_device_resolver_uses_default_when_realtek_is_not_available():
     fake = FakeSoundDevice()
     assert resolve_audio_device(fake, 7, "input") == 0
     assert resolve_audio_device(fake, 7, "output") == 1
+
+def test_audio_device_resolver_prefers_system_default_over_stale_numeric_index():
+    class FakeSoundDevice:
+        default = types.SimpleNamespace(device=(0, 2))
+        def query_devices(self):
+            return [
+                {"name": "USB Microphone", "max_input_channels": 1, "max_output_channels": 0},
+                {"name": "Old Microphone", "max_input_channels": 1, "max_output_channels": 0},
+                {"name": "USB Headphones", "max_input_channels": 0, "max_output_channels": 2},
+                {"name": "Old Speakers", "max_input_channels": 0, "max_output_channels": 2},
+            ]
+    fake = FakeSoundDevice()
+    assert resolve_audio_device(fake, 1, "input") == 0
+    assert resolve_audio_device(fake, 3, "output") == 2
+
