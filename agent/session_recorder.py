@@ -252,9 +252,10 @@ class SessionRecorder:
                                         encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
                                         if len(encoded) <= 65536:
                                             safe_anchor["template_png"] = encoded
+                                            safe_anchor.pop("role", None)
                             except Exception:
                                 pass
-                        if safe_anchor:
+                        if safe_anchor.get("name") or safe_anchor.get("text") or safe_anchor.get("template_png"):
                             item["anchor"] = safe_anchor
             except Exception:
                 pass
