@@ -562,8 +562,8 @@ def convert_session_recording_to_workflow(filename: str, recordings_folder: Path
                 safe_anchor = {key: anchor[key] for key in ("name", "role", "text", "template_png") if isinstance(anchor.get(key), str)}
                 if safe_anchor:
                     step["anchor"] = safe_anchor
-                    wait_for = {key: safe_anchor[key] for key in ("name", "text") if safe_anchor.get(key)}
-                    if wait_for:
+                    wait_for = {key: safe_anchor[key] for key in ("name", "role", "text") if safe_anchor.get(key)}
+                    if wait_for and (wait_for.get("name") or wait_for.get("text")):
                         step["wait_for"] = wait_for
                         step["wait_timeout_seconds"] = 15
                         step["scroll_until_found"] = True
