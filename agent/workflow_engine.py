@@ -560,7 +560,7 @@ def convert_session_recording_to_workflow(filename: str, recordings_folder: Path
             step.update({"x": last_pointer[0], "y": last_pointer[1],
                          "coordinate_mode": "screen", "button": event.get("button", "left")})
             anchor = event.get("anchor")
-            if isinstance(anchor, dict) and any(anchor.get(key) for key in ("name", "role", "text")):
+            if isinstance(anchor, dict) and any(anchor.get(key) for key in ("name", "role", "text", "template_png")):
                 safe_anchor = {key: anchor[key] for key in ("name", "role", "text", "template_png") if isinstance(anchor.get(key), str)}
                 if safe_anchor:
                     step["anchor"] = safe_anchor
