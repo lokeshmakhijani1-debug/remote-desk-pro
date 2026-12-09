@@ -208,3 +208,25 @@ def test_sensitive_runtime_variables_are_not_substituted_or_checkpointed(tmp_pat
 
 def test_template_patch_payload_is_size_bounded():
     assert adaptive._template_anchor({"template_png": "A" * 90001}, (1000, 800)) is None
+
+
+def test_icon_only_template_does_not_create_ambiguous_role_wait(tmp_path, monkeypatch):
+    import agent.session_recorder as session_recorder
+    from agent.workflow_engine import convert_session_recording_to_workflow
+
+    recordings = tmp_path / "recordings"
+    recordings.mkdir()
+    video = recordings / "session_icon.mp4"
+    video.write_bytes(b"video-placeholder")
+    video.with_suffix(".events.jsonl").write_text(json.dumps({
+        "event": "mouse_down", "elapsed_ms": 10, "x": 0.4, "y": 0.5,
+        "button": "left", "anchor": {"template_png": "AA=="},
+    }) + "\n", encoding="utf-8")
+    monkeypatch.setattr(session_recorder, "list_recordings",
+                        lambda _root: [{"filename": video.name}])
+    output = convert_session_recording_to_workflow(
+        video.name, recordings_folder=recordings, workflow_root=tmp_path / "workflows"
+    )
+    step = json.loads(output.read_text(encoding="utf-8"))["steps"][0]
+    assert step["anchor"]["template_png"] == "AA=="
+    assert "wait_for" not in step
