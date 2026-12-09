@@ -168,7 +168,7 @@ class DesktopApp:
     def __init__(self, server=None):
         self.root = tk.Tk()
         self.root.title("Remote Desk Pro")
-        self.root.geometry("500x740")
+        self.root.geometry("500x820")
         self.root.minsize(460, 680)
         self.root.configure(bg="#f3f6fa")
         self._set_system_awake(True)
@@ -789,6 +789,12 @@ class DesktopApp:
             self.status_var.set(value)
             if disconnected:
                 self.session_recording_var.set(False)
+                self.audio_incoming_request = None
+                self.audio_connected = False
+                self.audio_status_var.set(value)
+                self.audio_call_btn.configure(text="Start Call", state="disabled")
+                self.audio_mute_btn.configure(text="Mute Mic", state="disabled")
+                self.audio_hangup_btn.configure(text="Hang Up", state="disabled")
         self.root.after(0, update)
         logger.info("Status: %s", value)
 
