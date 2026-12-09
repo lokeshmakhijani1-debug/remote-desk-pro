@@ -114,6 +114,7 @@ _PRIVACY_LOCK_RELEASE = None
 _PRIVACY_LOCK_THREAD = None
 _PRIVACY_LOCKED = False
 _PRIVACY_LOCK_TIMER = None
+_PRIVACY_LOCK_EMERGENCY_CALLBACK = None
 
 
 def _schedule_privacy_input_timeout(timeout_seconds):
@@ -138,7 +139,7 @@ def set_privacy_input_locked(
     enabled: bool, on_emergency_unlock=None, timeout_seconds: int | None = None
 ) -> bool:
     """Suppress physical input but pass injected remote input; Ctrl+Alt+Shift+U unlocks."""
-    global _PRIVACY_LOCK_RELEASE, _PRIVACY_LOCK_THREAD, _PRIVACY_LOCKED, _PRIVACY_LOCK_TIMER
+    global _PRIVACY_LOCK_RELEASE, _PRIVACY_LOCK_THREAD, _PRIVACY_LOCKED, _PRIVACY_LOCK_TIMER, _PRIVACY_LOCK_EMERGENCY_CALLBACK
     if os.name != "nt":
         return False
 
@@ -146,6 +147,7 @@ def set_privacy_input_locked(
         with _PRIVACY_LOCK:
             release, worker = _PRIVACY_LOCK_RELEASE, _PRIVACY_LOCK_THREAD
             timer, _PRIVACY_LOCK_TIMER = _PRIVACY_LOCK_TIMER, None
+            _PRIVACY_LOCK_EMERGENCY_CALLBACK = None
         if timer is not None:
             timer.cancel()
         if release is None:
@@ -162,6 +164,7 @@ def set_privacy_input_locked(
         return worker is None or not worker.is_alive()
 
     with _PRIVACY_LOCK:
+        _PRIVACY_LOCK_EMERGENCY_CALLBACK = on_emergency_unlock
         already_locked = bool(
             _PRIVACY_LOCKED and _PRIVACY_LOCK_THREAD is not None
             and _PRIVACY_LOCK_THREAD.is_alive()
@@ -172,7 +175,7 @@ def set_privacy_input_locked(
             result = {"installed": False, "error": None}
 
             def hook_worker():
-                global _PRIVACY_LOCK_RELEASE, _PRIVACY_LOCK_THREAD, _PRIVACY_LOCKED, _PRIVACY_LOCK_TIMER
+                global _PRIVACY_LOCK_RELEASE, _PRIVACY_LOCK_THREAD, _PRIVACY_LOCKED, _PRIVACY_LOCK_TIMER, _PRIVACY_LOCK_EMERGENCY_CALLBACK
                 import ctypes
                 from ctypes import wintypes
 
@@ -245,9 +248,10 @@ def set_privacy_input_locked(
                                 callback_fired.set()
                                 release.set()
                                 user32.PostThreadMessageW(thread_id, 0x0012, 0, 0)
-                                if callable(on_emergency_unlock):
+                                callback = _PRIVACY_LOCK_EMERGENCY_CALLBACK
+                                if callable(callback):
                                     threading.Thread(
-                                        target=on_emergency_unlock,
+                                        target=callback,
                                         name="RDPPrivacyEmergencyUnlock",
                                         daemon=True,
                                     ).start()
@@ -294,6 +298,7 @@ def set_privacy_input_locked(
                             _PRIVACY_LOCKED = False
                             _PRIVACY_LOCK_RELEASE = None
                             _PRIVACY_LOCK_THREAD = None
+                            _PRIVACY_LOCK_EMERGENCY_CALLBACK = None
                             timer, _PRIVACY_LOCK_TIMER = _PRIVACY_LOCK_TIMER, None
                         else:
                             timer = None
