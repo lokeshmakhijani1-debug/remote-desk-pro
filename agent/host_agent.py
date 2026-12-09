@@ -107,6 +107,10 @@ async def _request_audio_call_consent(timeout_seconds=120):
         return await asyncio.wait_for(future, timeout=timeout_seconds)
     except asyncio.TimeoutError:
         log.warning("Incoming audio call consent timed out")
+        try:
+            callback({"incoming_cancelled": True, "status": "Incoming audio call timed out"})
+        except Exception:
+            log.debug("Could not clear timed-out inline audio request", exc_info=True)
         return False
 
 
@@ -1090,7 +1094,11 @@ async def run_once(args, stop_event=None):
                 elif message.get("type") == "audio_call_offer" and streaming.is_set():
                     accepted = await _request_audio_call_consent()
                     if not accepted:
-                        await ws.send(json.dumps({"type": "audio_call_rejected", "detail": "The Windows host declined the audio call."}))
+                        await _safe_ws_send(
+                            ws, json.dumps({"type": "audio_call_rejected",
+                                            "detail": "The Windows host declined the audio call."}),
+                            context="Audio call rejection",
+                        )
                         continue
                     try:
                         if audio_session is not None:
