@@ -36,8 +36,9 @@ def resolve_audio_device(sounddevice_module: Any, preferred_index: int, directio
     def usable(index):
         return (isinstance(index, int) and 0 <= index < len(devices)
                 and int(devices[index].get(channel_key, 0) or 0) > 0)
-    if usable(preferred_index):
-        return preferred_index
+    # Prefer the machine's named Realtek endpoint, then its current OS default.
+    # Fixed device indices are only a fallback: Windows can reorder endpoints
+    # when USB/Bluetooth headsets are connected or drivers are updated.
     for index, device in enumerate(devices):
         if usable(index) and "realtek" in str(device.get("name", "")).casefold():
             return index
@@ -48,6 +49,8 @@ def resolve_audio_device(sounddevice_module: Any, preferred_index: int, directio
             return int(default_index)
     except Exception:
         pass
+    if usable(preferred_index):
+        return preferred_index
     return next((index for index in range(len(devices)) if usable(index)), None)
 
 
