@@ -235,7 +235,7 @@ class PrivacyBanner:
         user32 = PrivacyBanner._user32()
         child = wintypes.HWND(int(window.winfo_id()))
         hwnd = user32.GetAncestor(child, 2) or user32.GetParent(child) or child
-        return int(hwnd)
+        return int(hwnd.value or 0)
 
     def _configure_window(self, window, rectangle: tuple[int, int, int, int]) -> int:
         left, top, width, height = rectangle
@@ -259,7 +259,7 @@ class PrivacyBanner:
             )
             affinity_ok = bool(user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
             if not affinity_ok:
-                self._affinity_failures.append(int(hwnd))
+                self._affinity_failures.append(int(hwnd.value or 0))
                 error = ctypes.get_last_error()
                 log.error("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed hwnd=%s winerror=%s", hwnd, error)
             else:
