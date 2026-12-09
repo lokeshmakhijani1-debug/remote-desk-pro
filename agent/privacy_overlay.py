@@ -181,9 +181,7 @@ class PrivacyBanner:
             user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
             if self._stop_flag.is_set():
                 return
-            registered = bool(user32.RegisterHotKey(
-                None, 0x5244, 0x0002 | 0x0001 | 0x0004, ord("U")
-            ))
+            registered = bool(user32.RegisterHotKey(None, 0x5244, 0x0002 | 0x0001 | 0x0004, ord("U")))
             if not registered:
                 log.warning("Privacy emergency hotkey Ctrl+Alt+Shift+U could not be registered")
                 return
