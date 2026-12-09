@@ -15,7 +15,7 @@ def test_browser_audio_capture_enables_acoustic_echo_protection_and_stun():
     source = (ROOT / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
     assert "echoCancellation:{ideal:true}" in source
     assert "event.streams?.[0]||new MediaStream([event.track])" in source
-    assert "remoteAudioElRef.current.srcObject=remoteStream" in source
+    assert "element.srcObject=remoteStream" in source
     assert "noiseSuppression:{ideal:true}" in source
     assert "autoGainControl:{ideal:true}" in source
     assert "viewerSocketAuthenticated.current" in source
