@@ -1,6 +1,7 @@
 """Production-readiness contracts for adaptive streaming and host OS controls."""
 import base64
 import ctypes
+import threading
 import json
 import sys
 from pathlib import Path
@@ -78,21 +79,55 @@ def test_windows_only_hooks_fail_closed_on_linux(monkeypatch):
 
 
 
-def test_windows_input_lock_watchdog_unblocks_on_the_owning_thread(monkeypatch):
+def test_windows_input_filter_passes_injected_events_and_unhooks_on_unlock(monkeypatch):
     calls = []
+    release = threading.Event()
+
+    class FakeFunction:
+        def __init__(self, callback):
+            self.callback = callback
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, *args):
+            return self.callback(*args)
 
     class FakeUser32:
-        def BlockInput(self, enabled):
-            calls.append(bool(enabled))
-            return 1
+        def __init__(self):
+            self.SetWindowsHookExW = FakeFunction(
+                lambda hook_id, *_args: calls.append(("hook", hook_id)) or hook_id
+            )
+            self.CallNextHookEx = FakeFunction(lambda *_args: 0)
+            self.UnhookWindowsHookEx = FakeFunction(
+                lambda hook: calls.append(("unhook", hook)) or 1
+            )
+            self.PeekMessageW = FakeFunction(lambda *_args: 0)
+            self.GetMessageW = FakeFunction(lambda *_args: release.wait(2) and 0)
+            self.PostThreadMessageW = FakeFunction(
+                lambda *_args: release.set() or 1
+            )
+
+    class FakeKernel32:
+        def __init__(self):
+            self.GetCurrentThreadId = FakeFunction(lambda: 1234)
+            self.GetModuleHandleW = FakeFunction(lambda _name: 1)
+
+    user32 = FakeUser32()
+    kernel32 = FakeKernel32()
 
     monkeypatch.setattr(host_controls.os, "name", "nt")
-    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: FakeUser32(), raising=False)
+    monkeypatch.setattr(
+        ctypes, "WinDLL",
+        lambda name, **_kwargs: user32 if name == "user32" else kernel32,
+        raising=False,
+    )
+    monkeypatch.setattr(ctypes, "windll", type("Windll", (), {"user32": user32})(), raising=False)
+
     assert host_controls.set_local_input_locked(True, timeout_seconds=15) is True
     assert host_controls.local_input_is_locked() is True
-    assert calls == [True]
+    assert ("hook", 13) in calls and ("hook", 14) in calls
     assert host_controls.set_local_input_locked(False) is True
-    assert calls == [True, False]
+    assert ("unhook", 13) in calls and ("unhook", 14) in calls
     assert host_controls.local_input_is_locked() is False
 
 
