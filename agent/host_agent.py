@@ -53,114 +53,84 @@ HOST_WS_PING_INTERVAL_SECONDS = 20
 HOST_WS_PING_TIMEOUT_SECONDS = 30
 HOST_HEARTBEAT_INTERVAL_SECONDS = 15
 
-_AUDIO_UI_REQUESTS = queue.Queue()
-_AUDIO_UI_READY = threading.Event()
+_AUDIO_CONTROL_CALLBACK = None
 
 
-def _start_audio_control_panel(loop, call_callback, mute_callback, hangup_callback):
-    """Run a small Windows Tk control surface; callbacks are marshalled to the agent loop."""
-    def run_ui():
-        try:
-            import tkinter as tk
-            root = tk.Tk()
-            root.title("Remote Desk Pro · Audio Call")
-            root.geometry("310x150")
-            root.resizable(False, False)
-            root.attributes("-topmost", True)
-            root.configure(bg="#f3f6fa")
-            tk.Label(root, text="REMOTE AUDIO", bg="#f3f6fa", fg="#25364d",
-                     font=("Segoe UI", 10, "bold")).pack(pady=(12, 4))
-            status = tk.StringVar(value="Ready for an approved viewer")
-            tk.Label(root, textvariable=status, bg="#f3f6fa", fg="#52637a",
-                     wraplength=280).pack(pady=3)
-            def schedule(callback):
-                loop.call_soon_threadsafe(lambda: asyncio.create_task(callback()))
-            row = tk.Frame(root, bg="#f3f6fa")
-            row.pack(pady=8)
-            tk.Button(row, text="Call Phone", command=lambda: schedule(call_callback),
-                      bg="#087d65", fg="white", relief="flat").pack(side="left", padx=4)
-            tk.Button(row, text="Mute / Unmute", command=lambda: schedule(mute_callback),
-                      relief="solid").pack(side="left", padx=4)
-            tk.Button(row, text="Hang Up", command=lambda: schedule(hangup_callback),
-                      bg="#fff1f0", fg="#b42318", relief="flat").pack(side="left", padx=4)
-            def poll_requests():
-                try:
-                    request = _AUDIO_UI_REQUESTS.get_nowait()
-                except queue.Empty:
-                    request = None
-                if request is not None:
-                    try:
-                        import winsound
-                        winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
-                    except Exception:
-                        try: root.bell()
-                        except Exception: pass
-                    dialog = tk.Toplevel(root)
-                    dialog.title("Incoming audio call")
-                    dialog.geometry("330x150")
-                    dialog.resizable(False, False)
-                    dialog.attributes("-topmost", True)
-                    dialog.transient(root)
-                    dialog.grab_set()
-                    tk.Label(dialog, text="Your phone is requesting an audio call.",
-                             font=("Segoe UI", 10, "bold"), wraplength=290).pack(pady=(22, 12))
-                    buttons = tk.Frame(dialog)
-                    buttons.pack()
-                    def finish(accepted):
-                        request["accepted"] = bool(accepted)
-                        request["done"].set()
-                        try: dialog.grab_release()
-                        except Exception: pass
-                        dialog.destroy()
-                        status.set("Call accepted" if accepted else "Call declined")
-                    tk.Button(buttons, text="Accept", command=lambda: finish(True),
-                              bg="#087d65", fg="white", relief="flat", width=12).pack(side="left", padx=8)
-                    tk.Button(buttons, text="Reject", command=lambda: finish(False),
-                              bg="#fff1f0", fg="#b42318", relief="flat", width=12).pack(side="left", padx=8)
-                    dialog.protocol("WM_DELETE_WINDOW", lambda: finish(False))
-                root.after(150, poll_requests)
-            root.after(150, poll_requests)
-            _AUDIO_UI_READY.set()
-            root.mainloop()
-        except Exception:
-            log.warning("Audio call desktop controls could not be opened", exc_info=True)
-    threading.Thread(target=run_ui, name="RemoteDeskAudioUI", daemon=True).start()
+def set_audio_control_callback(callback):
+    """Register the main desktop window as the inline audio-control surface."""
+    global _AUDIO_CONTROL_CALLBACK
+    _AUDIO_CONTROL_CALLBACK = callback
 
 
-def _native_audio_call_consent():
-    """Fallback prompt for Windows hosts where Tk cannot create an interactive window."""
-    if sys.platform != "win32":
-        return False
+def _publish_audio_controls(loop, call_callback, mute_callback, hangup_callback,
+                            *, connected=False, status="Waiting for a viewer", incoming=None,
+                            muted=False):
+    callback = _AUDIO_CONTROL_CALLBACK
+    if callback is None:
+        return
+    state = {
+        "loop": loop, "call": call_callback, "mute": mute_callback,
+        "hangup": hangup_callback, "connected": bool(connected),
+        "status": str(status), "incoming": incoming, "muted": bool(muted),
+    }
     try:
-        import ctypes
-        flags = 0x00000004 | 0x00000020 | 0x00040000  # YES/NO, question icon, topmost
-        return ctypes.windll.user32.MessageBoxW(
-            None,
-            "The connected phone is requesting a two-way audio call.\n\nAllow microphone and speaker access?",
-            "Remote Desk Pro — Incoming Audio Call",
-            flags,
-        ) == 6  # IDYES
+        callback(state)
     except Exception:
-        log.warning("Native Windows audio consent dialog could not be displayed", exc_info=True)
-        return False
+        log.warning("Could not update inline audio controls", exc_info=True)
 
 
 async def _request_audio_call_consent(timeout_seconds=120):
-    # Wait briefly for the Tk control panel to become interactive. If tkinter is
-    # unavailable in a packaged agent or the desktop session is non-interactive,
-    # use a native Windows consent dialog rather than silently timing out.
-    ui_ready = await asyncio.to_thread(_AUDIO_UI_READY.wait, 3.0)
-    if not ui_ready:
-        return await asyncio.to_thread(_native_audio_call_consent)
-    request = {"done": threading.Event(), "accepted": False}
-    _AUDIO_UI_REQUESTS.put(request)
-    completed = await asyncio.to_thread(request["done"].wait, timeout_seconds)
-    return bool(completed and request["accepted"])
+    """Present incoming-call consent in the embedded main-window audio card."""
+    callback = _AUDIO_CONTROL_CALLBACK
+    if callback is None:
+        log.warning("Incoming audio call declined: inline desktop controls are unavailable")
+        return False
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def resolve(accepted):
+        def finish():
+            if not future.done():
+                future.set_result(bool(accepted))
+        try:
+            loop.call_soon_threadsafe(finish)
+        except RuntimeError:
+            pass
+
+    request = {"resolve": resolve}
+    try:
+        callback({"incoming_request": request, "status": "Incoming audio call — answer or reject"})
+    except Exception:
+        log.warning("Could not display incoming audio call in desktop window", exc_info=True)
+        return False
+    try:
+        return await asyncio.wait_for(future, timeout=timeout_seconds)
+    except asyncio.TimeoutError:
+        log.warning("Incoming audio call consent timed out")
+        return False
+
 
 APP_DIR = os.path.join(os.getenv("APPDATA", os.path.expanduser("~")), "RemoteDeskPro")
 os.makedirs(APP_DIR, exist_ok=True)
 RUNTIME_LOG_FILE = configure_runtime_logging()
 log = logging.getLogger("remote-desk-agent")
+
+
+async def _safe_ws_send(ws, payload, *, context="host signaling"):
+    """Send a relay message and absorb only expected closed-WebSocket races."""
+    try:
+        await ws.send(payload)
+        return True
+    except Exception as exc:
+        closed = (
+            exc.__class__.__name__.startswith("ConnectionClosed")
+            or getattr(ws, "closed", False)
+            or getattr(getattr(ws, "state", None), "name", "") == "CLOSED"
+        )
+        if not closed:
+            raise
+        log.warning("%s skipped because relay WebSocket is closed: %s", context, exc)
+        return False
 
 
 def _log_signaling_event(message: dict) -> None:
@@ -790,20 +760,36 @@ async def run_once(args, stop_event=None):
         host_audio_muted = False
         local_input_lock_active = False
 
+        audio_loop = asyncio.get_running_loop()
+
+        def publish_audio_state(status, incoming=None):
+            _publish_audio_controls(
+                audio_loop, ui_start_host_audio_call, ui_toggle_host_audio_mute,
+                ui_hangup_audio_call, connected=streaming.is_set(), status=status,
+                incoming=incoming, muted=host_audio_muted,
+            )
+
         async def ui_start_host_audio_call():
             nonlocal audio_session
-            log.info("Desktop audio Call button triggered")
+            log.info("Desktop audio Start/Answer button triggered")
             if not streaming.is_set():
-                set_status("Approve a viewer session before starting an audio call.")
+                set_status("Connect and approve a viewer before starting an audio call.")
+                publish_audio_state("Waiting for an approved viewer")
                 return
             try:
                 if audio_session is None:
                     audio_session = AudioSession(ws, ice_servers=audio_ice_servers)
                 await audio_session.create_offer()
-                set_status("Outgoing audio call offered to phone viewer")
+                set_status("Outgoing audio call offered to viewer")
+                publish_audio_state("Calling viewer…")
             except Exception as exc:
                 log.warning("Host-initiated audio call failed: %s", exc, exc_info=True)
-                await ws.send(json.dumps({"type": "audio_call_error", "detail": "Host could not start audio call"}))
+                await _safe_ws_send(
+                    ws, json.dumps({"type": "audio_call_error",
+                                    "detail": "Host could not start audio call"}),
+                    context="Audio call error notification",
+                )
+                publish_audio_state("Audio call could not start")
 
         async def ui_toggle_host_audio_mute():
             nonlocal host_audio_muted
@@ -811,6 +797,7 @@ async def run_once(args, stop_event=None):
             log.info("Desktop audio mute button triggered muted=%s", host_audio_muted)
             if audio_session is not None:
                 audio_session.set_muted(host_audio_muted)
+            publish_audio_state("Microphone muted" if host_audio_muted else "Microphone active")
 
         async def ui_hangup_audio_call():
             nonlocal audio_session
@@ -818,10 +805,23 @@ async def run_once(args, stop_event=None):
             if audio_session is not None:
                 await audio_session.close()
                 audio_session = None
-            await ws.send(json.dumps({"type": "audio_call_hangup"}))
+            await _safe_ws_send(ws, json.dumps({"type": "audio_call_hangup"}),
+                                context="Audio hang-up notification")
+            publish_audio_state("Audio call ended")
 
-        _start_audio_control_panel(asyncio.get_running_loop(), ui_start_host_audio_call,
-                                   ui_toggle_host_audio_mute, ui_hangup_audio_call)
+        publish_audio_state("Waiting for an approved viewer")
+
+        def schedule_audio_callback(callback):
+            task = asyncio.create_task(callback())
+            def retrieve_exception(done):
+                try:
+                    done.result()
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    log.warning("Inline audio control action failed", exc_info=True)
+            task.add_done_callback(retrieve_exception)
+            return task
         recorder = None
         privacy_banner = None
         telemetry = TelemetryTracker()
@@ -1033,6 +1033,7 @@ async def run_once(args, stop_event=None):
                         continue
                     if await approve_viewer_request(args.device_id, args.dynamic_password):
                         streaming.set()
+                        publish_audio_state("Viewer connected — audio ready")
                         await ws.send(json.dumps({"type":"host_approved","recording":False}))
                         stream_task = asyncio.create_task(stream_screen(ws, streaming, telemetry, stream_config))
                         clipboard_task = asyncio.create_task(clipboard_watch(ws, streaming))
@@ -1095,6 +1096,7 @@ async def run_once(args, stop_event=None):
                             await audio_session.close()
                         audio_session = AudioSession(ws, ice_servers=audio_ice_servers)
                         await audio_session.accept_offer(message.get("sdp") or {})
+                        publish_audio_state("Audio call connected")
                     except Exception as exc:
                         log.exception("Host audio negotiation failed; screen sharing remains active")
                         if audio_session is not None:
@@ -1108,6 +1110,7 @@ async def run_once(args, stop_event=None):
                     try:
                         if audio_session is not None:
                             await audio_session.accept_answer(message.get("sdp") or {})
+                            publish_audio_state("Audio call connected")
                     except Exception:
                         log.warning("Host audio answer could not be applied", exc_info=True)
                 elif message.get("type") == "audio_call_ice" and streaming.is_set():
@@ -1130,6 +1133,7 @@ async def run_once(args, stop_event=None):
                     if audio_session is not None:
                         await audio_session.close()
                         audio_session = None
+                    publish_audio_state("Viewer ended the audio call")
                 elif message.get("type") == "recording_list" and streaming.is_set():
                     try:
                         recordings = await asyncio.to_thread(list_recordings)
@@ -1189,6 +1193,7 @@ async def run_once(args, stop_event=None):
                     _set_privacy_screen_active(False)
                     release_all_inputs()
                     streaming.clear()
+                    publish_audio_state("Viewer disconnected — audio controls idle")
                     workflow_replay_cancel.set()
                     if privacy_banner:
                         privacy_banner.stop()
