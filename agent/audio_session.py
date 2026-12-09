@@ -219,6 +219,29 @@ class AudioSession:
             self._sounddevice = sd
         self._input_device = resolve_audio_device(self._sounddevice, DEFAULT_INPUT_DEVICE, "input")
         self._output_device = resolve_audio_device(self._sounddevice, DEFAULT_OUTPUT_DEVICE, "output")
+        log.info("Audio devices resolved input=%s output=%s", self._input_device, self._output_device)
+
+    def _attach_peer_diagnostics(self):
+        """Log ICE, peer-connection and signaling state transitions."""
+        pc = self.pc
+        if pc is None:
+            return
+
+        @pc.on("iceconnectionstatechange")
+        async def on_ice_connection_state_change():
+            log.info("WebRTC ICE connection state changed: %s", pc.iceConnectionState)
+
+        @pc.on("connectionstatechange")
+        async def on_connection_state_change():
+            log.info("WebRTC peer connection state changed: %s", pc.connectionState)
+
+        @pc.on("signalingstatechange")
+        async def on_signaling_state_change():
+            log.info("WebRTC signaling state changed: %s", pc.signalingState)
+
+        @pc.on("icegatheringstatechange")
+        async def on_ice_gathering_state_change():
+            log.info("WebRTC ICE gathering state changed: %s", pc.iceGatheringState)
 
     async def accept_offer(self, sdp: dict):
         if RTCPeerConnection is None:
@@ -229,6 +252,8 @@ class AudioSession:
         except Exception as exc:
             log.warning("Audio device enumeration unavailable; using configured Windows defaults: %s", exc)
         self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
+        self._attach_peer_diagnostics()
+        log.info("WebRTC audio offer accepted; creating host microphone and playback tracks")
         self.microphone = HostMicrophoneTrack(self._sounddevice, self._input_device)
         self.microphone.enabled = not self._muted
         self.pc.addTrack(self.microphone)
@@ -243,6 +268,7 @@ class AudioSession:
         await self.pc.setRemoteDescription(
             RTCSessionDescription(sdp=str(sdp.get("sdp", "")), type="offer")
         )
+        log.info("WebRTC remote offer description applied")
         for candidate in self._pending_candidates:
             await self._apply_candidate(candidate)
         self._pending_candidates.clear()
@@ -263,6 +289,8 @@ class AudioSession:
         except Exception as exc:
             log.warning("Audio device enumeration unavailable; using configured Windows defaults: %s", exc)
         self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
+        self._attach_peer_diagnostics()
+        log.info("WebRTC host-initiated audio offer creating")
         self.microphone = HostMicrophoneTrack(self._sounddevice, self._input_device)
         self.microphone.enabled = not self._muted
         self.pc.addTrack(self.microphone)
@@ -288,6 +316,7 @@ class AudioSession:
         await self.pc.setRemoteDescription(
             RTCSessionDescription(sdp=str(sdp.get("sdp", "")), type="answer")
         )
+        log.info("WebRTC remote answer applied")
         for candidate in self._pending_candidates:
             await self._apply_candidate(candidate)
         self._pending_candidates.clear()
@@ -308,6 +337,7 @@ class AudioSession:
         candidate.sdpMid = value.get("sdpMid")
         candidate.sdpMLineIndex = value.get("sdpMLineIndex")
         await self.pc.addIceCandidate(candidate)
+        log.debug("WebRTC remote ICE candidate applied")
 
     def set_muted(self, muted: bool):
         self._muted = bool(muted)
@@ -362,6 +392,9 @@ class AudioSession:
                 pass
 
     async def close(self):
+        if self.pc is not None:
+            log.info("Closing WebRTC audio peer; connection_state=%s ice_state=%s",
+                     self.pc.connectionState, self.pc.iceConnectionState)
         for task in tuple(self._playback_tasks):
             task.cancel()
         if self._playback_tasks:
