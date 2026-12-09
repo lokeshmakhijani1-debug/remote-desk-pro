@@ -779,6 +779,7 @@ async def run_once(args, stop_event=None):
             try:
                 if audio_session is None:
                     audio_session = AudioSession(ws, ice_servers=audio_ice_servers)
+                    audio_session.set_muted(host_audio_muted)
                 await audio_session.create_offer()
                 set_status("Outgoing audio call offered to viewer")
                 publish_audio_state("Calling viewer…")
@@ -1095,6 +1096,7 @@ async def run_once(args, stop_event=None):
                         if audio_session is not None:
                             await audio_session.close()
                         audio_session = AudioSession(ws, ice_servers=audio_ice_servers)
+                        audio_session.set_muted(host_audio_muted)
                         await audio_session.accept_offer(message.get("sdp") or {})
                         publish_audio_state("Audio call connected")
                     except Exception as exc:
