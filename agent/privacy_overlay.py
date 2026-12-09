@@ -200,7 +200,7 @@ class PrivacyBanner:
         finally:
             if registered and user32 is not None:
                 try:
-                    user32.UnregisterHotKey(None, EMERGENCY_HOTKEY_ID)
+                    user32.UnregisterHotKey(None, 0x5244)
                 except Exception:
                     log.debug("Privacy hotkey unregister failed", exc_info=True)
             self._hotkey_thread_id = None
