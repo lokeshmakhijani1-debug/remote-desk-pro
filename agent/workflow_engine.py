@@ -350,6 +350,8 @@ class WorkflowReplayEngine:
                         while not resume_event.wait(0.25):
                             if cancel_event is not None and cancel_event.is_set():
                                 cancelled=True;break
+                        if cancel_event is not None and cancel_event.is_set():
+                            cancelled=True
                         if cancelled:break
                         if status_callback:status_callback("human_intervention_resumed","Human verification completed; replay resumed.")
                     if popup_handler is None:
