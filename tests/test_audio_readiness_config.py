@@ -30,7 +30,8 @@ def test_host_agent_uses_public_stun_configuration():
     assert "AudioSession(ws, ice_servers=audio_ice_servers)" in source
     assert 'response.get("ice_servers") or DEFAULT_AUDIO_ICE_SERVERS' in source
     assert "_request_audio_call_consent()" in source
-    assert "_start_audio_control_panel" in source
+    assert "set_audio_control_callback" in source
+    assert "_start_audio_control_panel" not in source
     assert "_native_audio_call_consent" in source
     assert "_AUDIO_UI_READY" in source
     assert DEFAULT_AUDIO_ICE_SERVERS == ("stun:stun.l.google.com:19302",)
