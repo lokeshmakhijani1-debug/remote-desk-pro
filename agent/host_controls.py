@@ -115,6 +115,10 @@ _PRIVACY_LOCK_THREAD = None
 _PRIVACY_LOCKED = False
 _PRIVACY_LOCK_TIMER = None
 _PRIVACY_LOCK_EMERGENCY_CALLBACK = None
+LLKHF_INJECTED = 0x10
+LLKHF_LOWER_IL_INJECTED = 0x02
+LLMHF_INJECTED = 0x01
+LLMHF_LOWER_IL_INJECTED = 0x02
 
 
 def _schedule_privacy_input_timeout(timeout_seconds):
@@ -234,7 +238,7 @@ def set_privacy_input_locked(
                         return next_hook(keyboard_hook, code, message, data)
                     item = ctypes.cast(data, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
                     vk = int(item.vkCode)
-                    if item.flags & (0x10 | 0x02):  # injected events must reach the remote target
+                    if item.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED):  # injected events must reach the remote target
                         return next_hook(keyboard_hook, code, message, data)
                     is_down = message in (0x0100, 0x0104)
                     is_up = message in (0x0101, 0x0105)
@@ -264,7 +268,7 @@ def set_privacy_input_locked(
                     if code < 0:
                         return next_hook(mouse_hook, code, message, data)
                     item = ctypes.cast(data, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-                    if item.flags & 0x03:  # LLMHF_INJECTED / lower-integrity injected
+                    if item.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED):
                         return next_hook(mouse_hook, code, message, data)
                     return 1  # swallow physical mouse input
 
