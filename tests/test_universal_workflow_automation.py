@@ -249,3 +249,13 @@ def test_csv_rows_drive_batch_variable_substitution(tmp_path, monkeypatch):
     )
     assert pasted == ["Asha:Ahmedabad", "Ravi:Jaipur"]
     assert result["executed"] == 2
+
+
+def test_csv_rejects_duplicate_headers(tmp_path, monkeypatch):
+    _fake_pyautogui(monkeypatch)
+    path = _workflow(tmp_path, [{"action": "checkpoint"}])
+    import pytest
+    with pytest.raises(ValueError, match="unique"):
+        WorkflowReplayEngine(tmp_path).replay(
+            path, csv_text="name,name\nA,B\n", run_id="bad-csv"
+        )
