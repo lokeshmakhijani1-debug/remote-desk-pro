@@ -15,6 +15,10 @@ import hashlib
 import uuid
 from pathlib import Path
 try:
+    from runtime_logging import configure_runtime_logging
+except ModuleNotFoundError:
+    from agent.runtime_logging import configure_runtime_logging
+try:
     from resumable_transfer import EndpointFileReceiver, EndpointTransferError
 except ModuleNotFoundError:
     from agent.resumable_transfer import EndpointFileReceiver, EndpointTransferError
@@ -28,13 +32,12 @@ try:
     from audio_session import AudioSession, DEFAULT_AUDIO_ICE_SERVERS
 except ModuleNotFoundError:
     from agent.audio_session import AudioSession, DEFAULT_AUDIO_ICE_SERVERS
-from logging.handlers import RotatingFileHandler
 try:
     from screen_stream import ScreenStreamPolicy
-    from host_controls import enumerate_monitors, set_local_input_locked, perform_power_action, perform_shortcut, schedule_agent_restart
+    from host_controls import enumerate_monitors, set_local_input_locked, set_privacy_input_locked, perform_power_action, perform_shortcut, schedule_agent_restart
 except ModuleNotFoundError:
     from agent.screen_stream import ScreenStreamPolicy
-    from agent.host_controls import enumerate_monitors, set_local_input_locked, perform_power_action, perform_shortcut, schedule_agent_restart
+    from agent.host_controls import enumerate_monitors, set_local_input_locked, set_privacy_input_locked, perform_power_action, perform_shortcut, schedule_agent_restart
 
 _ACTIVE_MONITOR_INDEX = 1
 _RESTART_REQUESTED = False
@@ -156,12 +159,34 @@ async def _request_audio_call_consent(timeout_seconds=120):
 
 APP_DIR = os.path.join(os.getenv("APPDATA", os.path.expanduser("~")), "RemoteDeskPro")
 os.makedirs(APP_DIR, exist_ok=True)
+RUNTIME_LOG_FILE = configure_runtime_logging()
 log = logging.getLogger("remote-desk-agent")
-log.setLevel(logging.INFO)
-if not log.handlers:
-    _handler = RotatingFileHandler(os.path.join(APP_DIR, "agent.log"), maxBytes=2_000_000, backupCount=4, encoding="utf-8")
-    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-    log.addHandler(_handler)
+
+
+def _log_signaling_event(message: dict) -> None:
+    """Log each signaling/control event while redacting credentials and user content."""
+    if not isinstance(message, dict):
+        log.info("Incoming signaling packet type=%s", type(message).__name__)
+        return
+    safe_fields = {
+        "type", "event", "enabled", "mode", "action", "quality", "index",
+        "timeout_seconds", "name", "initiator", "reason", "active", "verified",
+        "size", "offset", "transfer_id", "viewer_id", "monitor_index",
+        "button", "x", "y", "deltaX", "deltaY", "success",
+    }
+    redacted_fields = {
+        "sdp", "candidate", "data", "text", "secret", "token", "password",
+        "credential", "clipboard", "workflow", "content", "key",
+    }
+    safe = {}
+    for key, value in message.items():
+        if str(key).casefold() in redacted_fields:
+            safe[key] = "<redacted>"
+        elif key in safe_fields:
+            safe[key] = value
+        else:
+            safe[key] = "<omitted>"
+    log.info("Incoming signaling/control payload: %s", json.dumps(safe, sort_keys=True))
 _STATUS_CALLBACK = None
 _CONSENT_CALLBACK = None
 _FILE_CONSENT_CALLBACK = None
@@ -285,7 +310,10 @@ def set_telemetry_callback(callback):
 
 def set_session_recording_requested(enabled: bool, settings: dict | None = None):
     """Queue an explicit local-video recording command from the desktop UI."""
-    _RECORDING_COMMAND_QUEUE.put({"action": "start" if enabled else "stop", "settings": settings or {}})
+    action = "start" if enabled else "stop"
+    log.info("Desktop recording button triggered action=%s settings_keys=%s",
+             action, sorted((settings or {}).keys()))
+    _RECORDING_COMMAND_QUEUE.put({"action": action, "settings": settings or {}})
 
 
 def set_workflow_recorder(recorder):
@@ -750,6 +778,7 @@ async def run_once(args, stop_event=None):
         except Exception:
             _OUTGOING_TRANSFER_STATE.unlink(missing_ok=True)
             log.warning("Discarded invalid outgoing transfer checkpoint", exc_info=True)
+        agent_loop = asyncio.get_running_loop()
         streaming = asyncio.Event()
         stream_config = {"quality": "auto", "monitor_index": 1, "last_activity": time.monotonic()}
         viewer_id = "unknown"
@@ -759,6 +788,7 @@ async def run_once(args, stop_event=None):
 
         async def ui_start_host_audio_call():
             nonlocal audio_session
+            log.info("Desktop audio Call button triggered")
             if not streaming.is_set():
                 set_status("Approve a viewer session before starting an audio call.")
                 return
@@ -774,11 +804,13 @@ async def run_once(args, stop_event=None):
         async def ui_toggle_host_audio_mute():
             nonlocal host_audio_muted
             host_audio_muted = not host_audio_muted
+            log.info("Desktop audio mute button triggered muted=%s", host_audio_muted)
             if audio_session is not None:
                 audio_session.set_muted(host_audio_muted)
 
         async def ui_hangup_audio_call():
             nonlocal audio_session
+            log.info("Desktop audio Hang Up button triggered")
             if audio_session is not None:
                 await audio_session.close()
                 audio_session = None
@@ -867,6 +899,8 @@ async def run_once(args, stop_event=None):
         async def apply_recording_action(action: str, settings: dict | None = None):
             nonlocal recorder, recording_timer_task, recording_reason
             global _ACTIVE_SESSION_RECORDER
+            log.info("Recording action received action=%s settings_keys=%s",
+                     action, sorted((settings or {}).keys()))
             if action in ("stop", "privacy_stop"):
                 if recorder is not None and recording_reason == "privacy" and action == "stop" and _PRIVACY_SCREEN_ACTIVE:
                     await ws.send(json.dumps({"type": "recording_status", "active": True, "reason": "privacy", "detail": "Privacy-triggered recording cannot be stopped while the host screen remains blanked."}))
@@ -931,6 +965,21 @@ async def run_once(args, stop_event=None):
                     continue
                 await apply_recording_action(command.get("action", "stop"), command.get("settings"))
 
+        def emergency_privacy_unlock():
+            nonlocal privacy_banner
+            log.warning("Emergency privacy unlock requested by Ctrl+Alt+Shift+U")
+            if privacy_banner is not None:
+                privacy_banner.stop()
+                privacy_banner = None
+            try:
+                set_privacy_input_locked(False)
+            except Exception:
+                log.exception("Emergency privacy input unlock failed")
+            _set_privacy_screen_active(False)
+            def stop_privacy_recording():
+                asyncio.create_task(apply_recording_action("privacy_stop"))
+            agent_loop.call_soon_threadsafe(stop_privacy_recording)
+
         recording_command_task = asyncio.create_task(consume_recording_commands())
         if stop_event is not None:
             async def close_on_stop():
@@ -946,6 +995,7 @@ async def run_once(args, stop_event=None):
                 if isinstance(packet, bytes):
                     continue
                 message = json.loads(packet)
+                _log_signaling_event(message)
                 if message.get("type") == "connected":
                     configured = message.get("ice_servers")
                     if isinstance(configured, list):
@@ -1352,30 +1402,50 @@ async def run_once(args, stop_event=None):
                                     await ws.send(json.dumps({"type":"workflow_replay_status","detail":"Workflow replay started on the host."}))
                         elif message.get("event") == "privacy_screen":
                             mode = message.get("mode") if message.get("mode") in ("black", "banner") else "black"
-                            if message.get("enabled") is True:
+                            requested_enabled = message.get("enabled") is True
+                            log.info("Privacy screen command received enabled=%s mode=%s", requested_enabled, mode)
+                            if requested_enabled:
                                 if privacy_banner is None:
-                                    privacy_banner = PrivacyBanner()
+                                    privacy_banner = PrivacyBanner(on_emergency_unlock=emergency_privacy_unlock)
                                 applied = privacy_banner.start(mode=mode)
+                                if applied:
+                                    input_locked = await asyncio.to_thread(
+                                        set_privacy_input_locked, True, emergency_privacy_unlock
+                                    )
+                                    if not input_locked:
+                                        log.error("Privacy curtain is visible but physical input filtering could not be installed")
+                                    _set_privacy_screen_active(True)
+                                    recording_error = None
+                                    try:
+                                        await apply_recording_action("privacy_start")
+                                    except Exception as exc:
+                                        # Recording is ancillary: a recorder failure must never remove the curtain.
+                                        recording_error = str(exc)[:180]
+                                        log.exception("Privacy-triggered recording failed; keeping privacy curtain active")
+                                    privacy_enabled = True
+                                    detail = "Privacy curtain active; emergency unlock is Ctrl+Alt+Shift+U."
+                                    if not input_locked:
+                                        detail += " Physical input filter unavailable."
+                                    if recording_error:
+                                        detail += " Recording failed: " + recording_error
+                                else:
+                                    privacy_enabled = False
+                                    detail = "Privacy curtain could not be initialized."
                             else:
-                                if privacy_banner:
+                                if privacy_banner is not None:
                                     privacy_banner.stop()
                                     privacy_banner = None
-                                applied = True
-                            privacy_enabled = bool(message.get("enabled")) and bool(applied)
-                            if privacy_enabled:
-                                _set_privacy_screen_active(True)
-                                try:
-                                    await apply_recording_action("privacy_start")
-                                except Exception:
-                                    if privacy_banner:
-                                        privacy_banner.stop()
-                                        privacy_banner = None
-                                    _set_privacy_screen_active(False)
-                                    raise
-                            else:
+                                input_unlocked = await asyncio.to_thread(set_privacy_input_locked, False)
                                 _set_privacy_screen_active(False)
                                 await apply_recording_action("privacy_stop")
-                            await ws.send(json.dumps({"type":"privacy_screen_ack","enabled":privacy_enabled,"mode":mode}))
+                                privacy_enabled = False
+                                detail = "Privacy curtain disabled."
+                                if not input_unlocked:
+                                    detail += " Input filter cleanup is still pending."
+                            await ws.send(json.dumps({
+                                "type": "privacy_screen_ack", "enabled": privacy_enabled,
+                                "mode": mode, "detail": detail,
+                            }))
                         else:
                             await asyncio.to_thread(apply_control, message)
                     except Exception as exc:
@@ -1384,6 +1454,10 @@ async def run_once(args, stop_event=None):
                             await ws.send(json.dumps({"type":"privacy_screen_ack","enabled":False,"mode":"banner","detail":"Maintenance banner could not be applied"}))
         finally:
             set_local_input_locked(False)
+            try:
+                set_privacy_input_locked(False)
+            except Exception:
+                log.exception("Privacy input filter cleanup failed during disconnect")
             if audio_session is not None:
                 try:
                     await audio_session.close()
@@ -1447,7 +1521,7 @@ async def run(args, stop_event=None):
         except Exception as exc:
             if _RESTART_REQUESTED:
                 break
-            log.warning("Relay/network interruption (%s); reconnecting in %ss.", exc, retry_delay)
+            log.exception("Relay/network interruption; reconnecting in %ss.", retry_delay)
             set_status("Server waking up / unreachable — retrying...")
         retry_delay = calculate_backoff(attempt)
         if stop_event is None:
@@ -1478,7 +1552,8 @@ def main():
         webview.create_window("Remote Desk Pro — Viewer", args.server.rstrip("/") + "/", width=1360, height=900, min_size=(900, 600))
         webview.start(gui="edgechromium")
         return
-    log.info("Starting native host agent")
+    configure_runtime_logging()
+    log.info("Starting native host agent; log_file=%s", RUNTIME_LOG_FILE)
     set_windows_dpi_awareness()
     if not args.device_id and not args.secret:
         log.info("Launching native desktop GUI")
