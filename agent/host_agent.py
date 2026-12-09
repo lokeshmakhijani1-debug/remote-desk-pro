@@ -1102,10 +1102,11 @@ async def run_once(args, stop_event=None):
                         if audio_session is not None:
                             await audio_session.close()
                             audio_session = None
-                        try:
-                            await ws.send(json.dumps({"type": "audio_call_error", "detail": "Host audio could not be started"}))
-                        except Exception:
-                            pass
+                        await _safe_ws_send(
+                            ws, json.dumps({"type": "audio_call_error",
+                                            "detail": "Host audio could not be started"}),
+                            context="Incoming audio negotiation error",
+                        )
                 elif message.get("type") == "audio_call_answer" and streaming.is_set():
                     try:
                         if audio_session is not None:
