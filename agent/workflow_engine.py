@@ -286,17 +286,20 @@ class WorkflowReplayEngine:
         workflow_id=workflow_id if workflow_id is not None else data.get("workflow_id",target.stem)
         safe_workflow_id=re.sub(r"[^A-Za-z0-9_-]", "", str(workflow_id))[:80] or "workflow"
         cp=Path(checkpoint_path) if checkpoint_path else self.root/"checkpoints"/(safe_workflow_id+"_"+run_id+".json")
-        resume_batch=0; resume_step=-1; last_completed_step_index=-1
+        resume_batch=0; resume_step=-1; last_completed_step_index=-1; checkpoint_variables={}
         if resume and cp.is_file():
             saved=json.loads(cp.read_text(encoding="utf-8"))
             if saved.get("workflow_id")==workflow_id and saved.get("run_id")==run_id:
                 resume_batch=max(0,int(saved.get("batch_index",0)))
                 resume_step=int(saved.get("last_completed_step_index",-1))
                 last_completed_step_index=resume_step
+                if isinstance(saved.get("variables"),dict):
+                    checkpoint_variables=saved["variables"]
         try:
             for batch_index,row in enumerate(records):
                 if batch_index<resume_batch: continue
-                runtime_vars=dict(variables or {})
+                runtime_vars=dict(checkpoint_variables)
+                runtime_vars.update(variables or {})
                 runtime_vars.update(row)
                 first_step=resume_step+1 if batch_index==resume_batch else 0
                 for index in range(first_step,len(steps)):
