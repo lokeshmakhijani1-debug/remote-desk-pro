@@ -16,13 +16,18 @@ import urllib.request
 from urllib.parse import urlsplit
 from ctypes import wintypes
 from pathlib import Path
+try:
+    from runtime_logging import configure_runtime_logging
+except ModuleNotFoundError:
+    from agent.runtime_logging import configure_runtime_logging
 import tkinter as tk
 from tkinter import messagebox
 
 DEFAULT_SERVER = os.getenv("RDP_SERVER", "http://127.0.0.1:8000").rstrip("/")
 APP_DIR = Path(os.getenv("APPDATA", str(Path.home()))) / "RemoteDeskPro"
+APP_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_FILE = APP_DIR / "config.json"
-LOG_FILE = APP_DIR / "agent.log"
+LOG_FILE = configure_runtime_logging()
 logger = logging.getLogger("remote-desk-agent")
 _INSTANCE_MUTEX = None
 
@@ -66,12 +71,6 @@ def _release_single_instance():
         kernel32.CloseHandle(_INSTANCE_MUTEX)
         _INSTANCE_MUTEX = None
 logger.setLevel(logging.INFO)
-APP_DIR.mkdir(parents=True, exist_ok=True)
-from logging.handlers import RotatingFileHandler
-if not logger.handlers:
-    handler = RotatingFileHandler(LOG_FILE, maxBytes=2_000_000, backupCount=4, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-    logger.addHandler(handler)
 
 class DATA_BLOB(ctypes.Structure):
     _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
@@ -636,6 +635,8 @@ class DesktopApp:
     def _start_agent(self):
         if self.running:
             return
+        logger.info("Desktop GUI requested host agent startup; server=%s device_id=%s",
+                    self.server, self.config.get("device_id", "<unpaired>"))
         self.stop_event.clear()
         self.running = True
         self.status_var.set("Connecting to relay...")
