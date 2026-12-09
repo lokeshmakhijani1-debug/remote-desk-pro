@@ -182,7 +182,10 @@ class SessionRecorder:
 
     def start(self) -> None:
         if self.is_alive:
+            log.info("Session recording start ignored; recorder is already active path=%s", self.path)
             return
+        log.info("Session recording start requested path=%s fps=%s max_duration_seconds=%s",
+                 self.path, self.fps, self.max_duration_seconds)
         cleanup_recordings(self.folder, self.retention_count, self.max_storage_mb)
         self._thread = threading.Thread(target=self._record, name="rdp-session-recorder", daemon=True)
         self._thread.start()
@@ -200,6 +203,7 @@ class SessionRecorder:
             stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
+        log.info("Session recording audit event=%s recording=%s", event, self.path.name)
 
     def record_control_event(self, message: dict) -> bool:
         """Persist replay-safe controls beside the MP4; never store typed text or clipboard."""
@@ -279,6 +283,7 @@ class SessionRecorder:
     def _record(self) -> None:
         writer = None
         try:
+            log.info("Session recording worker initializing path=%s", self.path)
             import imageio_ffmpeg
             import mss
             with mss.mss() as capture:
@@ -341,6 +346,7 @@ class SessionRecorder:
                     pass
 
     def stop(self) -> None:
+        log.info("Session recording stop requested path=%s", self.path)
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=15)

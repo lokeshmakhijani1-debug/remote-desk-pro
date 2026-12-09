@@ -16,13 +16,18 @@ import urllib.request
 from urllib.parse import urlsplit
 from ctypes import wintypes
 from pathlib import Path
+try:
+    from runtime_logging import configure_runtime_logging
+except ModuleNotFoundError:
+    from agent.runtime_logging import configure_runtime_logging
 import tkinter as tk
 from tkinter import messagebox
 
 DEFAULT_SERVER = os.getenv("RDP_SERVER", "http://127.0.0.1:8000").rstrip("/")
 APP_DIR = Path(os.getenv("APPDATA", str(Path.home()))) / "RemoteDeskPro"
+APP_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_FILE = APP_DIR / "config.json"
-LOG_FILE = APP_DIR / "agent.log"
+LOG_FILE = configure_runtime_logging()
 logger = logging.getLogger("remote-desk-agent")
 _INSTANCE_MUTEX = None
 
@@ -66,12 +71,6 @@ def _release_single_instance():
         kernel32.CloseHandle(_INSTANCE_MUTEX)
         _INSTANCE_MUTEX = None
 logger.setLevel(logging.INFO)
-APP_DIR.mkdir(parents=True, exist_ok=True)
-from logging.handlers import RotatingFileHandler
-if not logger.handlers:
-    handler = RotatingFileHandler(LOG_FILE, maxBytes=2_000_000, backupCount=4, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-    logger.addHandler(handler)
 
 class DATA_BLOB(ctypes.Structure):
     _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
@@ -169,7 +168,7 @@ class DesktopApp:
     def __init__(self, server=None):
         self.root = tk.Tk()
         self.root.title("Remote Desk Pro")
-        self.root.geometry("500x740")
+        self.root.geometry("500x820")
         self.root.minsize(460, 680)
         self.root.configure(bg="#f3f6fa")
         self._set_system_awake(True)
@@ -183,6 +182,11 @@ class DesktopApp:
         self.server = self.config.get("server") or server or DEFAULT_SERVER
         self.running = False
         self.session_live = False
+        self.audio_loop = None
+        self.audio_callbacks = {}
+        self.audio_incoming_request = None
+        self.audio_connected = False
+        self.audio_muted = False
         self.agent_thread = None
         self.agent_args = None
         self.stop_event = threading.Event()
@@ -231,6 +235,25 @@ class DesktopApp:
         status.pack(fill="x", padx=24, pady=8)
         tk.Label(status, text="CONNECTION STATUS", bg="white", fg="#7b8ba1", font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=14, pady=(12, 3))
         tk.Label(status, textvariable=self.status_var, bg="white", fg="#087d65", font=("Segoe UI", 11, "bold"), wraplength=420).pack(anchor="w", padx=14, pady=(0, 12))
+
+        audio_card = tk.Frame(self.root, bg="white", highlightbackground="#e0e7ef", highlightthickness=1)
+        audio_card.pack(fill="x", padx=24, pady=8)
+        tk.Label(audio_card, text="AUDIO CALL", bg="white", fg="#7b8ba1",
+                 font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=14, pady=(10, 2))
+        self.audio_status_var = tk.StringVar(value="Waiting for a viewer")
+        tk.Label(audio_card, textvariable=self.audio_status_var, bg="white", fg="#52637a",
+                 font=("Segoe UI", 9), wraplength=410).pack(anchor="w", padx=14, pady=(0, 8))
+        audio_buttons = tk.Frame(audio_card, bg="white")
+        audio_buttons.pack(fill="x", padx=12, pady=(0, 10))
+        self.audio_call_btn = tk.Button(audio_buttons, text="Start Call", command=self._audio_call_action,
+                                        bg="#087d65", fg="white", relief="flat", state="disabled")
+        self.audio_call_btn.pack(side="left", expand=True, fill="x", padx=2)
+        self.audio_mute_btn = tk.Button(audio_buttons, text="Mute Mic", command=self._audio_mute_action,
+                                        relief="solid", state="disabled")
+        self.audio_mute_btn.pack(side="left", expand=True, fill="x", padx=2)
+        self.audio_hangup_btn = tk.Button(audio_buttons, text="Hang Up", command=self._audio_hangup_action,
+                                          bg="#fff1f0", fg="#b42318", relief="flat", state="disabled")
+        self.audio_hangup_btn.pack(side="left", expand=True, fill="x", padx=2)
         unattended_card = tk.Frame(self.root, bg="white", highlightbackground="#e0e7ef", highlightthickness=1)
         unattended_card.pack(fill="x", padx=24, pady=6)
         self.unattended_var = tk.BooleanVar(value=bool(self.config.get("unattended_auto_approve", False)))
@@ -636,6 +659,8 @@ class DesktopApp:
     def _start_agent(self):
         if self.running:
             return
+        logger.info("Desktop GUI requested host agent startup; server=%s device_id=%s",
+                    self.server, self.config.get("device_id", "<unpaired>"))
         self.stop_event.clear()
         self.running = True
         self.status_var.set("Connecting to relay...")
@@ -647,6 +672,7 @@ class DesktopApp:
                 except ModuleNotFoundError:
                     from agent import host_agent
                 host_agent.set_status_callback(self._agent_status)
+                host_agent.set_audio_control_callback(self._agent_audio_state)
                 host_agent.set_consent_callback(self._ask_consent)
                 host_agent.set_file_consent_callback(self._ask_file_consent)
                 host_agent.set_diagnostics_callback(self._agent_diagnostics)
@@ -663,6 +689,83 @@ class DesktopApp:
                 self.running = False
         self.agent_thread = threading.Thread(target=run, daemon=True, name="RemoteDeskProRelay")
         self.agent_thread.start()
+
+    def _agent_audio_state(self, state):
+        """Receive audio state/actions from the relay loop without creating new windows."""
+        if state.get("incoming_cancelled"):
+            def cancel_incoming():
+                self.audio_incoming_request = None
+                self.audio_status_var.set(state.get("status", "Incoming call cancelled"))
+                enabled = self.audio_connected
+                self.audio_call_btn.configure(text="Start Call", state="normal" if enabled else "disabled")
+                self.audio_hangup_btn.configure(text="Hang Up", state="normal" if enabled else "disabled")
+            self.root.after(0, cancel_incoming)
+            return
+        if "incoming_request" in state:
+            request = state["incoming_request"]
+            def show_incoming():
+                self.audio_incoming_request = request
+                self.audio_status_var.set(state.get("status", "Incoming audio call"))
+                self.audio_call_btn.configure(text="Answer Call", state="normal")
+                self.audio_hangup_btn.configure(text="Reject", state="normal")
+                self.audio_mute_btn.configure(state="disabled")
+            self.root.after(0, show_incoming)
+            return
+
+        def update():
+            self.audio_loop = state.get("loop")
+            self.audio_callbacks = {
+                "call": state.get("call"), "mute": state.get("mute"),
+                "hangup": state.get("hangup"),
+            }
+            self.audio_connected = bool(state.get("connected"))
+            self.audio_muted = bool(state.get("muted"))
+            self.audio_status_var.set(state.get("status", "Waiting for a viewer"))
+            self.audio_incoming_request = None
+            self.audio_call_btn.configure(
+                text="Start Call", state="normal" if self.audio_connected else "disabled"
+            )
+            self.audio_mute_btn.configure(
+                text="Unmute Mic" if self.audio_muted else "Mute Mic",
+                state="normal" if self.audio_connected else "disabled",
+            )
+            self.audio_hangup_btn.configure(
+                text="Hang Up", state="normal" if self.audio_connected else "disabled"
+            )
+        self.root.after(0, update)
+
+    def _dispatch_audio_action(self, action):
+        if self.audio_incoming_request is not None and action in ("call", "hangup"):
+            request, self.audio_incoming_request = self.audio_incoming_request, None
+            request["resolve"](action == "call")
+            self.audio_status_var.set("Answering audio call…" if action == "call" else "Call rejected")
+            return
+        callback = self.audio_callbacks.get(action)
+        if callback is None or self.audio_loop is None or not self.audio_connected:
+            return
+        def schedule():
+            task = asyncio.create_task(callback())
+            def consume(done):
+                try:
+                    done.result()
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    logger.warning("Inline audio action failed", exc_info=True)
+            task.add_done_callback(consume)
+        try:
+            self.audio_loop.call_soon_threadsafe(schedule)
+        except RuntimeError:
+            logger.warning("Audio call action ignored because the relay loop has stopped")
+
+    def _audio_call_action(self):
+        self._dispatch_audio_action("call")
+
+    def _audio_mute_action(self):
+        self._dispatch_audio_action("mute")
+
+    def _audio_hangup_action(self):
+        self._dispatch_audio_action("hangup")
 
     def _diagnostics_text(self):
         latency = str(self.latency_ms) + " ms" if self.latency_ms is not None else "Measuring / unavailable"
@@ -694,6 +797,12 @@ class DesktopApp:
             self.status_var.set(value)
             if disconnected:
                 self.session_recording_var.set(False)
+                self.audio_incoming_request = None
+                self.audio_connected = False
+                self.audio_status_var.set(value)
+                self.audio_call_btn.configure(text="Start Call", state="disabled")
+                self.audio_mute_btn.configure(text="Mute Mic", state="disabled")
+                self.audio_hangup_btn.configure(text="Hang Up", state="disabled")
         self.root.after(0, update)
         logger.info("Status: %s", value)
 
