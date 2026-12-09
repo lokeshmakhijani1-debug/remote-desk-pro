@@ -492,9 +492,18 @@ async def resume_saved_workflow(workflow_id: int, data: WorkflowRunIn,
     host = hub.hosts.get(device.device_id)
     if host is None:
         raise HTTPException(409, "The Windows host is offline")
+    if not data.run_id:
+        raise HTTPException(422, "The original run_id is required to resume its checkpoint")
+    if data.csv_data is not None and data.batch_records:
+        raise HTTPException(422, "Supply batch_records or csv_data, not both")
+    runtime_payload = {"variables": data.variables, "batch_records": data.batch_records or [],
+                       "csv_data": data.csv_data}
+    if len(json.dumps(runtime_payload, ensure_ascii=False).encode("utf-8")) > 2_000_000:
+        raise HTTPException(413, "Runtime workflow variables exceed the 2 MB limit")
     try:
         await host.send_json({"type": "workflow_resume", "workflow_id": workflow_row.id,
-                              "run_id": data.run_id})
+                              "run_id": data.run_id, "variables": data.variables,
+                              "batch_records": data.batch_records or [], "csv_data": data.csv_data})
     except (WebSocketDisconnect, OSError, RuntimeError):
         raise HTTPException(503, "Could not deliver workflow resume signal")
     audit(db, "workflow.resume_requested", user.id, device.device_id,
