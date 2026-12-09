@@ -365,7 +365,10 @@ class WorkflowReplayEngine:
                             if attempt:
                                 time.sleep(min(0.25*(2**(attempt-1)),1.0))
                             resolved=resolve_target(step,(width,height),bounds,uia_resolver=uia_resolver,ocr_resolver=ocr_resolver,strategy=strategy)
-                            if resolved["strategy"] not in {"uia","ocr","template","relative","normalized"}:continue
+                            if (resolved.get("strategy") == "unresolved"
+                                    or not isinstance(resolved.get("x"), int)
+                                    or not isinstance(resolved.get("y"), int)):
+                                continue
                             attempts_used.extend(resolved.get("attempts",[]))
                             try:
                                 pyautogui.click(resolved["x"],resolved["y"],button=button)
