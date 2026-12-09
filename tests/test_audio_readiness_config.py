@@ -32,8 +32,8 @@ def test_host_agent_uses_public_stun_configuration():
     assert "_request_audio_call_consent()" in source
     assert "set_audio_control_callback" in source
     assert "_start_audio_control_panel" not in source
-    assert "_native_audio_call_consent" in source
-    assert "_AUDIO_UI_READY" in source
+    assert "_native_audio_call_consent" not in source
+    assert "_AUDIO_UI_READY" not in source
     assert DEFAULT_AUDIO_ICE_SERVERS == ("stun:stun.l.google.com:19302",)
 
 
