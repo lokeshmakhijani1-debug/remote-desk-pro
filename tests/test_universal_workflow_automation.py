@@ -1,0 +1,185 @@
+import json
+import threading
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import agent.adaptive_replay as adaptive
+import agent.workflow_engine as workflow_engine
+from agent.workflow_engine import WorkflowReplayEngine
+
+
+def _fake_pyautogui(monkeypatch, **overrides):
+    fake = SimpleNamespace(
+        FAILSAFE=True, KEYBOARD_KEYS={"ctrl", "tab", "enter"},
+        size=lambda: (1000, 800), click=Mock(), hotkey=Mock(),
+        keyDown=Mock(), keyUp=Mock(), scroll=Mock(), moveTo=Mock(),
+    )
+    for key, value in overrides.items():
+        setattr(fake, key, value)
+    monkeypatch.setitem(__import__("sys").modules, "pyautogui", fake)
+    monkeypatch.setattr(workflow_engine, "detect_human_intervention", lambda: None)
+    monkeypatch.setattr(workflow_engine, "dismiss_known_popups", lambda *_: False)
+    monkeypatch.setattr(workflow_engine.WorkflowReplayEngine, "_focus_process", staticmethod(lambda *_: None))
+    monkeypatch.setattr(workflow_engine.time, "sleep", lambda *_: None)
+    return fake
+
+
+def _workflow(tmp_path, steps):
+    path = tmp_path / "workflow_universal.json"
+    path.write_text(json.dumps({
+        "schema_version": 1, "coordinate_space": "normalized_0_to_1",
+        "steps": steps,
+    }), encoding="utf-8")
+    return path
+
+
+def test_conversion_generates_wait_for_from_recorded_semantic_anchor(tmp_path, monkeypatch):
+    import agent.session_recorder as session_recorder
+    from agent.workflow_engine import convert_session_recording_to_workflow
+
+    recordings = tmp_path / "recordings"
+    recordings.mkdir()
+    video = recordings / "session_anchor.mp4"
+    video.write_bytes(b"video-placeholder")
+    sidecar = video.with_suffix(".events.jsonl")
+    sidecar.write_text(json.dumps({
+        "event": "mouse_down", "elapsed_ms": 100, "x": 0.4, "y": 0.5,
+        "button": "left", "anchor": {"name": "Save", "role": "Button"},
+    }) + "\n", encoding="utf-8")
+    monkeypatch.setattr(session_recorder, "list_recordings",
+                        lambda _root: [{"filename": video.name}])
+    output = convert_session_recording_to_workflow(
+        video.name, recordings_folder=recordings, workflow_root=tmp_path / "workflows"
+    )
+    step = json.loads(output.read_text(encoding="utf-8"))["steps"][0]
+    assert step["wait_for"] == {"name": "Save", "role": "Button"}
+    assert step["wait_timeout_seconds"] == 15
+    assert step["scroll_until_found"] is True
+
+
+def test_click_retry_escalates_uia_ocr_to_template(tmp_path, monkeypatch):
+    fake = _fake_pyautogui(monkeypatch)
+    fake.click.side_effect = [RuntimeError("stale UIA target"), RuntimeError("OCR click miss"), None]
+    path = _workflow(tmp_path, [{
+        "action": "mouse_down", "x": 0.2, "y": 0.3,
+        "anchor": {"name": "Icon", "role": "Button", "text": "Save", "template_png": "AA=="},
+    }])
+    monkeypatch.setattr(workflow_engine, "wait_for_target_stability", lambda *_args, **_kwargs: True)
+    strategies = []
+    def resolve(_step, _size, _bounds, *, strategy, **_kwargs):
+        strategies.append(strategy)
+        return {"x": 20, "y": 30, "strategy": strategy, "attempts": [strategy]}
+    monkeypatch.setattr(workflow_engine, "resolve_target", resolve)
+    result = WorkflowReplayEngine(tmp_path).replay(path, run_id="retry-test")
+    assert strategies[:3] == ["uia", "ocr", "template"]
+    assert fake.click.call_count == 3
+    assert result["executed"] == 1
+    assert result["adaptations"][0]["retry"] == 2
+
+
+def test_icon_template_fallback_is_optional_and_bounded(monkeypatch):
+    monkeypatch.setattr(adaptive, "_template_anchor", lambda _anchor, _size: (321, 123))
+    result = adaptive.resolve_target(
+        {"x": 0.1, "y": 0.1, "anchor": {"template_png": "AA=="}},
+        (1000, 800), strategy="template",
+    )
+    assert (result["strategy"], result["x"], result["y"]) == ("template", 321, 123)
+
+
+def test_default_popup_handler_is_invoked_during_replay(tmp_path, monkeypatch):
+    _fake_pyautogui(monkeypatch)
+    monkeypatch.setattr(workflow_engine, "dismiss_common_popups", lambda _bounds=None: True)
+    path = _workflow(tmp_path, [{"action": "checkpoint"}])
+    result = WorkflowReplayEngine(tmp_path).replay(path, run_id="popup-test")
+    assert result["popup_events_handled"] == 1
+    assert result["executed"] == 1
+
+
+def test_runtime_variables_and_batch_rows_are_substituted(tmp_path, monkeypatch):
+    fake = _fake_pyautogui(monkeypatch)
+    clipboard = {"value": ""}
+    pasted = []
+    fake.hotkey.side_effect = lambda *_: pasted.append(clipboard["value"])
+    pyperclip = SimpleNamespace(
+        paste=lambda: clipboard["value"],
+        copy=lambda value: clipboard.update(value=str(value)),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "pyperclip", pyperclip)
+    path = _workflow(tmp_path, [{"action": "paste_text", "text": "Hello {{name}} — {{phone}}"}])
+    result = WorkflowReplayEngine(tmp_path).replay(
+        path, batch_records=[
+            {"name": "Asha", "phone": "+911111111111"},
+            {"name": "Ravi", "phone": "+922222222222"},
+        ], run_id="batch-test",
+    )
+    assert pasted == [
+        "Hello Asha — +911111111111",
+        "Hello Ravi — +922222222222",
+    ]
+    assert result["executed"] == 2
+
+
+def test_checkpoint_resume_starts_after_last_completed_step(tmp_path, monkeypatch):
+    fake = _fake_pyautogui(monkeypatch)
+    clipboard = {"value": ""}
+    pasted = []
+    cancel = threading.Event()
+    def hotkey(*_):
+        pasted.append(clipboard["value"])
+        if len(pasted) == 1:
+            cancel.set()
+    fake.hotkey.side_effect = hotkey
+    pyperclip = SimpleNamespace(
+        paste=lambda: clipboard["value"],
+        copy=lambda value: clipboard.update(value=str(value)),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "pyperclip", pyperclip)
+    path = _workflow(tmp_path, [
+        {"action": "paste_text", "text": "first"},
+        {"action": "paste_text", "text": "second"},
+    ])
+    engine = WorkflowReplayEngine(tmp_path)
+    first = engine.replay(path, run_id="resume-test", workflow_id=44, cancel_event=cancel)
+    assert first["cancelled"] is True
+    checkpoint = json.loads(__import__("pathlib").Path(first["checkpoint_path"]).read_text())
+    assert checkpoint["last_completed_step_index"] == 0
+    cancel.clear()
+    second = engine.replay(path, run_id="resume-test", workflow_id=44, resume=True, cancel_event=cancel)
+    assert pasted == ["first", "second"]
+    assert second["executed"] == 1
+
+
+def test_scroll_until_found_retries_offscreen_anchor(monkeypatch):
+    fake = SimpleNamespace(scroll=Mock())
+    monkeypatch.setitem(__import__("sys").modules, "pyautogui", fake)
+    state = {"calls": 0}
+    def resolver(_anchor, _bounds):
+        state["calls"] += 1
+        return (80, 90) if state["calls"] >= 2 else None
+    monkeypatch.setattr(adaptive, "_uia_anchor", resolver)
+    assert adaptive.wait_for_anchor(
+        {"name": "Continue", "role": "Button"},
+        timeout_seconds=1, scroll_until_found=True, max_scroll_attempts=3,
+    )
+    fake.scroll.assert_called_once_with(-3)
+
+
+def test_captcha_pause_emits_status_and_waits_for_resume(tmp_path, monkeypatch):
+    _fake_pyautogui(monkeypatch)
+    class AlreadyResumed:
+        def clear(self): pass
+        def wait(self, _timeout): return True
+    calls = {"count": 0}
+    def detector():
+        calls["count"] += 1
+        return "captcha" if calls["count"] == 1 else None
+    statuses = []
+    path = _workflow(tmp_path, [{"action": "checkpoint"}])
+    result = WorkflowReplayEngine(tmp_path).replay(
+        path, run_id="human-test", human_detector=detector,
+        resume_event=AlreadyResumed(),
+        status_callback=lambda state, detail: statuses.append((state, detail)),
+    )
+    assert statuses and statuses[0][0] == "human_intervention_required"
+    assert result["executed"] == 1
+    assert result["cancelled"] is False
