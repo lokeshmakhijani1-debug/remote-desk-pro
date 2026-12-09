@@ -116,6 +116,7 @@ def test_windows_input_filter_passes_injected_events_and_unhooks_on_unlock(monke
     kernel32 = FakeKernel32()
 
     monkeypatch.setattr(host_controls.os, "name", "nt")
+    monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)
     monkeypatch.setattr(
         ctypes, "WinDLL",
         lambda name, **_kwargs: user32 if name == "user32" else kernel32,
