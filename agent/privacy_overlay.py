@@ -207,11 +207,35 @@ class PrivacyBanner:
             self._hotkey_thread_id = None
 
     @staticmethod
+    def _user32():
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.GetParent.argtypes = [wintypes.HWND]
+        user32.GetParent.restype = wintypes.HWND
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetWindowLongW.restype = ctypes.c_long
+        user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+        user32.SetWindowLongW.restype = ctypes.c_long
+        user32.SetLayeredWindowAttributes.argtypes = [
+            wintypes.HWND, wintypes.DWORD, ctypes.c_ubyte, wintypes.DWORD
+        ]
+        user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
+        user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        return user32
+
+    @staticmethod
     def _top_level_hwnd(window) -> int:
-        user32 = ctypes.windll.user32
-        child = int(window.winfo_id())
-        hwnd = int(user32.GetAncestor(child, 2) or user32.GetParent(child) or child)
-        return hwnd
+        user32 = PrivacyBanner._user32()
+        child = wintypes.HWND(int(window.winfo_id()))
+        hwnd = user32.GetAncestor(child, 2) or user32.GetParent(child) or child
+        return int(hwnd)
 
     def _configure_window(self, window, rectangle: tuple[int, int, int, int]) -> int:
         left, top, width, height = rectangle
@@ -223,16 +247,17 @@ class PrivacyBanner:
         window.deiconify()
         window.lift()
         hwnd = self._top_level_hwnd(window)
-        user32 = ctypes.windll.user32
+        user32 = self._user32()
+        hwnd_value = wintypes.HWND(hwnd)
         try:
-            ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE | WS_EX_LAYERED)
-            user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x0002)
+            ex_style = user32.GetWindowLongW(hwnd_value, GWL_EXSTYLE)
+            user32.SetWindowLongW(hwnd_value, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE | WS_EX_LAYERED)
+            user32.SetLayeredWindowAttributes(hwnd_value, 0, 255, 0x0002)
             user32.SetWindowPos(
-                hwnd, HWND_TOPMOST, left, top, width, height,
+                hwnd_value, wintypes.HWND(HWND_TOPMOST), left, top, width, height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
             )
-            affinity_ok = bool(user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+            affinity_ok = bool(user32.SetWindowDisplayAffinity(hwnd_value, WDA_EXCLUDEFROMCAPTURE))
             if not affinity_ok:
                 self._affinity_failures.append(hwnd)
                 error = ctypes.get_last_error()
@@ -247,11 +272,11 @@ class PrivacyBanner:
     def _enforce_topmost(self) -> None:
         if self._stop_flag.is_set():
             return
-        user32 = ctypes.windll.user32
+        user32 = self._user32()
         for hwnd in tuple(self._hwnds):
             try:
                 user32.SetWindowPos(
-                    hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                    wintypes.HWND(hwnd), wintypes.HWND(HWND_TOPMOST), 0, 0, 0, 0,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE,
                 )
             except Exception:
