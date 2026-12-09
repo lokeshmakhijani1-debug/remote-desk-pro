@@ -259,3 +259,32 @@ def test_csv_rejects_duplicate_headers(tmp_path, monkeypatch):
         WorkflowReplayEngine(tmp_path).replay(
             path, csv_text="name,name\nA,B\n", run_id="bad-csv"
         )
+
+
+def test_resume_restores_checkpointed_safe_variables(tmp_path, monkeypatch):
+    fake = _fake_pyautogui(monkeypatch)
+    clipboard = {"value": ""}
+    pasted = []
+    cancel = threading.Event()
+    def hotkey(*_):
+        pasted.append(clipboard["value"])
+        if len(pasted) == 1:
+            cancel.set()
+    fake.hotkey.side_effect = hotkey
+    pyperclip = SimpleNamespace(
+        paste=lambda: clipboard["value"],
+        copy=lambda value: clipboard.update(value=str(value)),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "pyperclip", pyperclip)
+    path = _workflow(tmp_path, [
+        {"action": "paste_text", "text": "begin"},
+        {"action": "paste_text", "text": "{{customer}}"},
+    ])
+    engine = WorkflowReplayEngine(tmp_path)
+    engine.replay(path, variables={"customer": "Mira"}, workflow_id=88,
+                  run_id="restore-vars", cancel_event=cancel)
+    cancel.clear()
+    result = engine.replay(path, workflow_id=88, run_id="restore-vars",
+                           resume=True, cancel_event=cancel)
+    assert pasted == ["begin", "Mira"]
+    assert result["executed"] == 1
