@@ -41,9 +41,11 @@ _RESTART_REQUESTED = False
 from io import BytesIO
 try:
     from workflow_engine import WorkflowRecorder, WorkflowReplayEngine
+    from adaptive_replay import dismiss_common_popups
     from telemetry import TelemetryTracker
 except ModuleNotFoundError:
     from agent.workflow_engine import WorkflowRecorder, WorkflowReplayEngine
+    from agent.adaptive_replay import dismiss_common_popups
     from agent.telemetry import TelemetryTracker
 
 HOST_WS_PING_INTERVAL_SECONDS = 20
@@ -794,6 +796,16 @@ async def run_once(args, stop_event=None):
         file_sender_task = None
         workflow_replay_task = None
         workflow_replay_cancel = threading.Event()
+        workflow_resume_event = threading.Event()
+        workflow_resume_event.set()
+        host_event_loop = asyncio.get_running_loop()
+        def report_workflow_status(state, detail):
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    ws.send(json.dumps({"type":"workflow_replay_status","status":state,"detail":detail})),
+                    host_event_loop)
+            except Exception:
+                log.debug("Workflow status notification could not be delivered", exc_info=True)
         heartbeat_elapsed = 0
         async def report_latency():
             nonlocal heartbeat_elapsed
@@ -984,11 +996,14 @@ async def run_once(args, stop_event=None):
                     else:
                         await ws.send(json.dumps({"type":"host_denied"}))
                         set_status("Connection denied by host")
+                elif message.get("type") == "workflow_resume":
+                    workflow_resume_event.set()
+                    await ws.send(json.dumps({"type":"workflow_replay_status","status":"resumed","detail":"Workflow resume signal received."}))
                 elif message.get("type") == "workflow_run" and streaming.is_set():
                     try:
                         workflow_id = int(message.get("workflow_id", 0))
                         workflow = message.get("workflow")
-                        allowed_actions = {"mouse_down", "key_down", "key_up", "mouse_scroll", "clear_input", "checkpoint"}
+                        allowed_actions = {"mouse_down", "key_down", "key_up", "mouse_scroll", "clear_input", "checkpoint", "paste_text"}
                         steps = workflow.get("steps") if isinstance(workflow, dict) else None
                         if (workflow_id <= 0 or workflow.get("schema_version") != 1
                                 or workflow.get("coordinate_space") != "normalized_0_to_1"
@@ -1007,9 +1022,19 @@ async def run_once(args, stop_event=None):
                             target.unlink(missing_ok=True)
                         else:
                             workflow_replay_cancel.clear()
-                            async def execute_saved_workflow(engine, workflow_path):
+                            workflow_resume_event.set()
+                            runtime_variables = message.get("variables") if isinstance(message.get("variables"), dict) else {}
+                            runtime_batch_records = message.get("batch_records") if isinstance(message.get("batch_records"), list) else None
+                            runtime_run_id = message.get("run_id")
+                            runtime_resume = bool(message.get("resume", False))
+                            async def execute_saved_workflow(engine, workflow_path, variables, batch_records, run_id, resume):
                                 try:
-                                    result = await asyncio.to_thread(engine.replay, workflow_path, cancel_event=workflow_replay_cancel)
+                                    result = await asyncio.to_thread(
+                                        engine.replay, workflow_path, cancel_event=workflow_replay_cancel,
+                                        popup_handler=dismiss_common_popups,
+                                        variables=variables, batch_records=batch_records,
+                                        workflow_id=workflow_id, run_id=run_id, resume=resume,
+                                        resume_event=workflow_resume_event, status_callback=report_workflow_status)
                                     if result.get("cancelled"):
                                         detail = "Workflow replay stopped after " + str(int(result.get("executed", 0))) + " steps."
                                     else:
@@ -1019,10 +1044,12 @@ async def run_once(args, stop_event=None):
                                 except Exception as exc:
                                     detail = "Workflow replay failed: " + str(exc)[:180]
                                 finally:
-                                    workflow_path.unlink(missing_ok=True)
+                                    if not locals().get("result", {}).get("cancelled", False):
+                                        workflow_path.unlink(missing_ok=True)
                                 if streaming.is_set():
                                     await ws.send(json.dumps({"type": "workflow_replay_status", "detail": detail}))
-                            workflow_replay_task = asyncio.create_task(execute_saved_workflow(replay_engine, target))
+                            workflow_replay_task = asyncio.create_task(execute_saved_workflow(
+                                replay_engine, target, runtime_variables, runtime_batch_records, runtime_run_id, runtime_resume))
                             await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "Saved workflow replay started on the host."}))
                     except Exception as exc:
                         log.warning("Saved workflow replay request rejected: %s", exc)
@@ -1132,6 +1159,7 @@ async def run_once(args, stop_event=None):
                     release_all_inputs()
                     streaming.clear()
                     workflow_replay_cancel.set()
+                    workflow_resume_event.set()
                     if privacy_banner:
                         privacy_banner.stop()
                         privacy_banner = None
@@ -1325,6 +1353,9 @@ async def run_once(args, stop_event=None):
                                 else:
                                     result = await asyncio.to_thread(perform_power_action, action)
                                     await ws.send(json.dumps({"type":"host_action_ack","action":action,**result}))
+                        elif event_name == "workflow_resume":
+                            workflow_resume_event.set()
+                            await ws.send(json.dumps({"type":"workflow_replay_status","status":"resumed","detail":"Workflow resume signal received."}))
                         elif event_name == "workflow_replay":
                             if workflow_replay_task is not None and not workflow_replay_task.done():
                                 await ws.send(json.dumps({"type":"workflow_replay_status","detail":"A host workflow replay is already running."}))
@@ -1335,9 +1366,14 @@ async def run_once(args, stop_event=None):
                                     await ws.send(json.dumps({"type":"workflow_replay_status","detail":"Workflow replay failed: No saved host-local workflow is available."}))
                                 else:
                                     workflow_replay_cancel.clear()
+                                    workflow_resume_event.set()
                                     async def execute_workflow_replay(engine, workflow_path):
                                         try:
-                                            result = await asyncio.to_thread(engine.replay, workflow_path, cancel_event=workflow_replay_cancel)
+                                            result = await asyncio.to_thread(
+                                                engine.replay, workflow_path, cancel_event=workflow_replay_cancel,
+                                                popup_handler=dismiss_common_popups,
+                                                workflow_id=workflow_path.stem, resume_event=workflow_resume_event,
+                                                status_callback=report_workflow_status)
                                             if result.get("cancelled"):
                                                 detail = f"Workflow replay stopped after {int(result.get('executed', 0))} steps."
                                             else:
@@ -1404,6 +1440,7 @@ async def run_once(args, stop_event=None):
             if file_sender_task:
                 file_sender_task.cancel()
             workflow_replay_cancel.set()
+            workflow_resume_event.set()
             streaming.clear()
             _set_privacy_screen_active(False)
             if privacy_banner:

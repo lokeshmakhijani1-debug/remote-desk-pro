@@ -135,7 +135,7 @@ jobs:
       - name: Build unified host/viewer executable
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name RemoteDeskPro-Agent --collect-all mss --collect-all pyautogui --collect-all pyperclip --collect-all pywinauto --collect-all pytesseract --collect-all imageio_ffmpeg --collect-data certifi --collect-all webview --collect-all aiortc --collect-all av --collect-all sounddevice --hidden-import audio_session --hidden-import screen_stream --hidden-import host_controls --hidden-import workflow_engine --hidden-import adaptive_replay --hidden-import telemetry --hidden-import win32gui --hidden-import win32process --hidden-import psutil --hidden-import websockets.asyncio.client --hidden-import websockets.asyncio.connection agent/host_agent.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name RemoteDeskPro-Agent --collect-all mss --collect-all pyautogui --collect-all pyperclip --collect-all pywinauto --collect-all pytesseract --collect-all cv2 --collect-all imageio_ffmpeg --collect-data certifi --collect-all webview --collect-all aiortc --collect-all av --collect-all sounddevice --hidden-import audio_session --hidden-import screen_stream --hidden-import host_controls --hidden-import workflow_engine --hidden-import adaptive_replay --hidden-import telemetry --hidden-import win32gui --hidden-import win32process --hidden-import psutil --hidden-import websockets.asyncio.client --hidden-import websockets.asyncio.connection agent/host_agent.py
       - name: Verify and checksum executable
         shell: pwsh
         run: |

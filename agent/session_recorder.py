@@ -220,6 +220,24 @@ class SessionRecorder:
             self._event_last_pointer = (round(float(x), 6), round(float(y), 6))
             item.update({"event": "mouse_down", "x": round(float(x), 6), "y": round(float(y), 6),
                          "button": {0: "left", 1: "middle", 2: "right"}.get(message.get("button"), "left")})
+            # Capture only semantic labels/roles near the click; never capture edit values.
+            try:
+                import pyautogui
+                try:
+                    from agent.workflow_engine import _semantic_anchor_at
+                except ModuleNotFoundError:
+                    from workflow_engine import _semantic_anchor_at
+                screen_width, screen_height = pyautogui.size()
+                if screen_width > 0 and screen_height > 0:
+                    anchor = _semantic_anchor_at(round(float(x) * screen_width),
+                                                 round(float(y) * screen_height))
+                    if isinstance(anchor, dict):
+                        safe_anchor = {key: str(anchor[key])[:100] for key in ("name", "role", "text")
+                                       if isinstance(anchor.get(key), str) and anchor[key].strip()}
+                        if safe_anchor:
+                            item["anchor"] = safe_anchor
+            except Exception:
+                pass
         elif event in {"key_down", "key_up"}:
             key = str(message.get("key", "")).strip().lower()[:24]
             aliases = {"control": "ctrl", "escape": "esc", "arrowup": "up",

@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import math
-import json, os, re, sys, threading, time
+import json, os, re, sys, threading, time, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 try:
-    from adaptive_replay import resolve_target, wait_for_anchor, dismiss_known_popups, clear_input_and_verify
+    from adaptive_replay import resolve_target, wait_for_anchor, wait_for_target_stability, dismiss_known_popups, clear_input_and_verify, detect_human_intervention, dismiss_common_popups
 except ModuleNotFoundError:
-    from agent.adaptive_replay import resolve_target, wait_for_anchor, dismiss_known_popups, clear_input_and_verify
+    from agent.adaptive_replay import resolve_target, wait_for_anchor, wait_for_target_stability, dismiss_known_popups, clear_input_and_verify, detect_human_intervention, dismiss_common_popups
 
 _EMAIL=re.compile(r"(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}")
 MAX_STEPS=10_000
@@ -179,26 +179,73 @@ class WorkflowReplayEngine:
         files=sorted(self.root.glob("workflow_*.json"),key=lambda p:p.stat().st_mtime,reverse=True)
         return files[0] if files else None
     @staticmethod
-    def _focus_process(name:str):
-        if os.name!="nt" or not name:return None
+    def _focus_process(name:str, window_title:str=""):
+        if os.name!="nt": return None
         try:
-            import psutil,win32gui,win32process,win32con
+            import difflib,psutil,win32gui,win32process,win32con
             matches=[]
             def visit(hwnd:int,_:Any)->bool:
                 if not win32gui.IsWindowVisible(hwnd):return True
                 _,pid=win32process.GetWindowThreadProcessId(hwnd)
-                try:
-                    if psutil.Process(pid).name().casefold()==name.casefold():matches.append(hwnd)
-                except Exception:pass
+                title=str(win32gui.GetWindowText(hwnd) or "")
+                try: process=psutil.Process(pid).name()
+                except Exception: process=""
+                process_match=bool(name and process.casefold()==name.casefold())
+                title_score=difflib.SequenceMatcher(None," ".join(window_title.casefold().split()),
+                    " ".join(title.casefold().split())).ratio() if window_title and title else 0
+                if process_match or (window_title and title_score>=0.72):
+                    matches.append((title_score,hwnd))
                 return True
             win32gui.EnumWindows(visit,None)
             if matches:
-                win32gui.ShowWindow(matches[0],win32con.SW_RESTORE);win32gui.SetForegroundWindow(matches[0]);return tuple(win32gui.GetWindowRect(matches[0]))
+                hwnd=max(matches,key=lambda item:item[0])[1]
+                win32gui.ShowWindow(hwnd,win32con.SW_RESTORE)
+                win32gui.SetForegroundWindow(hwnd)
+                return tuple(win32gui.GetWindowRect(hwnd))
         except Exception:pass
         return None
+
+    @staticmethod
+    def _substitute(value:Any, variables:dict[str,Any], field_name:str="")->Any:
+        blocked=re.compile(r"(?i)(password|passwd|secret|token|otp|credential|api[_-]?key)")
+        if isinstance(value,dict):
+            return {k:WorkflowReplayEngine._substitute(v,variables,str(k)) for k,v in value.items()}
+        if isinstance(value,list):
+            return [WorkflowReplayEngine._substitute(v,variables,field_name) for v in value]
+        if not isinstance(value,str) or blocked.search(field_name):
+            return value
+        pattern=re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+        def replace(match):
+            key=match.group(1)
+            if blocked.search(key) or key not in variables:
+                return match.group(0)
+            item=variables[key]
+            if item is None or isinstance(item,(dict,list)):
+                return ""
+            return str(item)[:10000]
+        return pattern.sub(replace,value)
+
+    def _save_checkpoint(self, path:Path, *, workflow_id:Any, run_id:str,
+                         batch_index:int, step_index:int, variables:dict[str,Any])->None:
+        path.parent.mkdir(parents=True,exist_ok=True)
+        blocked=re.compile(r"(?i)(password|passwd|secret|token|otp|credential|api[_-]?key)")
+        safe={str(k)[:80]:v for k,v in variables.items()
+              if not blocked.search(str(k)) and isinstance(v,(str,int,float,bool,type(None)))}
+        safe={k:(str(v)[:1000] if isinstance(v,str) else v) for k,v in safe.items()}
+        payload={"workflow_id":workflow_id,"run_id":run_id,"batch_index":batch_index,
+                 "last_completed_step_index":step_index,"variables":safe,
+                 "updated_at":datetime.now(timezone.utc).isoformat()}
+        temporary=path.with_suffix(path.suffix+".tmp")
+        temporary.write_text(json.dumps(payload,ensure_ascii=False),encoding="utf-8")
+        os.replace(temporary,path)
+
     def replay(self,path:Path|None=None,*,dry_run:bool=False,
                popup_handler=None,readiness_waiter=None,uia_resolver=None,ocr_resolver=None,
-               cancel_event=None)->dict[str,Any]:
+               cancel_event=None, variables:dict[str,Any]|None=None,
+               batch_records:list[dict[str,Any]]|None=None, workflow_id:Any=None,
+               run_id:str|None=None, checkpoint_path:Path|None=None, resume:bool=False,
+               resume_event=None, status_callback=None, human_detector=None,
+               click_verifier=None)->dict[str,Any]:
         target=Path(path) if path else self.latest()
         if target is None or not target.is_file():
             raise FileNotFoundError("No saved workflow was found.")
@@ -213,107 +260,183 @@ class WorkflowReplayEngine:
         import pyautogui
         pyautogui.FAILSAFE=True
         width,height=pyautogui.size()
-        executed=0
-        warnings=[]
-        adaptations=[]
-        popup_events=0
+        warnings=[]; adaptations=[]; popup_events=0; executed=0; cancelled=False
         pressed_keys=set()
-        cancelled=False
         key_aliases={"control":"ctrl","escape":"esc","return":"enter","spacebar":"space","page_up":"pageup","page_down":"pagedown","windows":"win"}
+        records=batch_records if isinstance(batch_records,list) and batch_records else [variables or {}]
+        if len(records)>1000 or any(not isinstance(row,dict) for row in records):
+            raise ValueError("Batch input must contain at most 1000 object records.")
+        run_id=re.sub(r"[^A-Za-z0-9_-]", "", str(run_id or uuid.uuid4().hex))[:80] or uuid.uuid4().hex
+        workflow_id=workflow_id if workflow_id is not None else data.get("workflow_id",target.stem)
+        safe_workflow_id=re.sub(r"[^A-Za-z0-9_-]", "", str(workflow_id))[:80] or "workflow"
+        cp=Path(checkpoint_path) if checkpoint_path else self.root/"checkpoints"/(safe_workflow_id+"_"+run_id+".json")
+        resume_batch=0; resume_step=-1; last_completed_step_index=-1
+        if resume and cp.is_file():
+            saved=json.loads(cp.read_text(encoding="utf-8"))
+            if saved.get("workflow_id")==workflow_id and saved.get("run_id")==run_id:
+                resume_batch=max(0,int(saved.get("batch_index",0)))
+                resume_step=int(saved.get("last_completed_step_index",-1))
+                last_completed_step_index=resume_step
         try:
-            for index,step in enumerate(steps):
-                if cancel_event is not None and cancel_event.is_set():
-                    cancelled=True
-                    break
-                if not isinstance(step,dict):
-                    warnings.append(f"Invalid workflow step at index {index+1}")
-                    continue
-                if step.get("wait_for"):
-                    waiter=readiness_waiter or wait_for_anchor
-                    if not waiter(step["wait_for"],float(step.get("wait_timeout_seconds",15))):
-                        warnings.append(f"Readiness condition timed out at step {index+1}")
+            for batch_index,row in enumerate(records):
+                if batch_index<resume_batch: continue
+                runtime_vars=dict(variables or {})
+                runtime_vars.update(row)
+                first_step=resume_step+1 if batch_index==resume_batch else 0
+                for index in range(first_step,len(steps)):
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled=True
+                        break
+                    raw_step=steps[index]
+                    if not isinstance(raw_step,dict):
+                        warnings.append(f"Invalid workflow step at index {index+1}")
                         continue
-                else:
-                    delay=max(0,min(30000,int(step.get("delay_ms",0))))/1000
-                    if cancel_event is not None:
-                        if cancel_event.wait(delay):
+                    step=self._substitute(raw_step,runtime_vars)
+                    action=step.get("action")
+                    context=step.get("context") if isinstance(step.get("context"),dict) else {}
+                    process=str(context.get("process_name",""))[:100]
+                    title=str(context.get("window_title",""))[:180]
+                    bounds=self._focus_process(process,title) if (process or title) else None
+                    if process and bounds is None:
+                        warning=f"Target application not found: {process}"
+                        if warning not in warnings:warnings.append(warning)
+                    if step.get("wait_for"):
+                        waiter=readiness_waiter or wait_for_anchor
+                        try:
+                            ready=waiter(step["wait_for"],float(step.get("wait_timeout_seconds",15)),
+                                         scroll_until_found=bool(step.get("scroll_until_found",False)),
+                                         max_scroll_attempts=int(step.get("max_scroll_attempts",5)))
+                        except TypeError:
+                            ready=waiter(step["wait_for"],float(step.get("wait_timeout_seconds",15)))
+                        if not ready:
+                            warnings.append(f"Readiness condition timed out at step {index+1}")
+                            continue
+                    else:
+                        delay=max(0,min(30000,int(step.get("delay_ms",0))))/1000
+                        if cancel_event is not None:
+                            if cancel_event.wait(delay):cancelled=True;break
+                        elif delay:time.sleep(delay)
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled=True;break
+                    detector=human_detector or detect_human_intervention
+                    challenge=detector()
+                    if challenge:
+                        detail=f"Human verification required ({str(challenge)[:80]}). Complete it, then resume."
+                        if status_callback:status_callback("human_intervention_required",detail)
+                        if resume_event is None:
+                            warnings.append(detail)
                             cancelled=True
                             break
-                    elif delay:
-                        time.sleep(delay)
-                if cancel_event is not None and cancel_event.is_set():
-                    cancelled=True
-                    break
-                if dismiss_known_popups(popup_handler):
-                    popup_events+=1
-                context=step.get("context") if isinstance(step.get("context"),dict) else {}
-                process=str(context.get("process_name",""))[:100]
-                bounds=self._focus_process(process) if process else None
-                if process and bounds is None:
-                    warning=f"Target application not found: {process}"
-                    if warning not in warnings:
-                        warnings.append(warning)
-                action=step.get("action")
-                if action=="checkpoint":
-                    executed+=1
-                    continue
-                if action=="mouse_down":
-                    resolved=resolve_target(step,(width,height),bounds,uia_resolver=uia_resolver,ocr_resolver=ocr_resolver)
-                    button=step.get("button","left")
-                    if button not in {"left","middle","right"}:
-                        warnings.append(f"Unsupported mouse button at step {index+1}")
+                        resume_event.clear()
+                        while not resume_event.wait(0.25):
+                            if cancel_event is not None and cancel_event.is_set():
+                                cancelled=True;break
+                        if cancelled:break
+                        if status_callback:status_callback("human_intervention_resumed","Human verification completed; replay resumed.")
+                    if popup_handler is None:
+                        handler=lambda b=bounds:dismiss_common_popups(b)
+                    else:
+                        handler=lambda b=bounds:popup_handler(b)
+                    if dismiss_known_popups(handler):popup_events+=1
+                    if action=="checkpoint":
+                        executed+=1
+                        last_completed_step_index=index
+                        self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=index,variables=runtime_vars)
                         continue
-                    pyautogui.click(resolved["x"],resolved["y"],button=button)
-                    adaptations.append({"step":index+1,"strategy":resolved["strategy"],"attempts":resolved["attempts"]})
-                elif action=="clear_input":
-                    resolved=resolve_target(step,(width,height),bounds,uia_resolver=uia_resolver,ocr_resolver=ocr_resolver)
-                    pyautogui.click(resolved["x"],resolved["y"])
-                    focused=clear_input_and_verify(None,lambda: pyautogui.hotkey("ctrl","a"))
-                    if not focused:
-                        warnings.append(f"Input focus could not be verified at step {index+1}")
-                    adaptations.append({"step":index+1,"strategy":resolved["strategy"],"input_focus_verified":focused})
-                elif action in {"key_down","key_up"}:
-                    raw_key=str(step.get("key",""))[:32].casefold()
-                    key=key_aliases.get(raw_key,raw_key)
-                    allowed=set(getattr(pyautogui,"KEYBOARD_KEYS",()))
-                    if not key or (len(key)!=1 and key not in allowed):
-                        warnings.append(f"Unsupported keyboard event at step {index+1}")
-                        continue
-                    if action=="key_down":
-                        if key not in pressed_keys:
-                            pyautogui.keyDown(key)
-                            pressed_keys.add(key)
-                    elif key in pressed_keys:
-                        pyautogui.keyUp(key)
-                        pressed_keys.discard(key)
-                elif action=="mouse_scroll":
-                    if "x" in step and "y" in step:
+                    if action=="mouse_down":
+                        button=step.get("button","left")
+                        if button not in {"left","middle","right"}:
+                            warnings.append(f"Unsupported mouse button at step {index+1}");continue
+                        anchor=step.get("anchor") if isinstance(step.get("anchor"),dict) else {}
+                        if anchor and not wait_for_target_stability(step,(width,height),bounds,
+                                float(step.get("wait_timeout_seconds",15)),uia_resolver=uia_resolver,ocr_resolver=ocr_resolver):
+                            warnings.append(f"Target did not become stable at step {index+1}");continue
+                        tiers=[]
+                        if anchor.get("name") or anchor.get("role"):tiers.append("uia")
+                        if anchor.get("text"):tiers.append("ocr")
+                        if anchor.get("template_png"):tiers.append("template")
+                        if not tiers:tiers=["relative"]
+                        selected_tiers=tiers[:2]
+                        final_tier="template" if anchor.get("template_png") and "template" not in selected_tiers else "relative"
+                        if final_tier not in selected_tiers:selected_tiers.append(final_tier)
+                        success=False; last_error=None; attempts_used=[]
+                        for attempt,strategy in enumerate(selected_tiers):
+                            if cancel_event is not None and cancel_event.is_set():cancelled=True;break
+                            if attempt:
+                                time.sleep(min(0.25*(2**(attempt-1)),1.0))
+                            resolved=resolve_target(step,(width,height),bounds,uia_resolver=uia_resolver,ocr_resolver=ocr_resolver,strategy=strategy)
+                            if resolved["strategy"] not in {"uia","ocr","template","relative","normalized"}:continue
+                            attempts_used.extend(resolved.get("attempts",[]))
+                            try:
+                                pyautogui.click(resolved["x"],resolved["y"],button=button)
+                                if click_verifier is not None and not click_verifier(step,resolved):
+                                    raise RuntimeError("Click response was not verified")
+                                success=True
+                                adaptations.append({"step":index+1,"strategy":resolved["strategy"],"attempts":attempts_used,"retry":attempt})
+                                break
+                            except Exception as exc:
+                                last_error=exc
+                        if not success:
+                            warnings.append(f"Click failed at step {index+1}: {str(last_error or 'target unresolved')[:120]}")
+                            continue
+                    elif action=="paste_text":
+                        text_value=step.get("text")
+                        if not isinstance(text_value,str) or len(text_value)>10000:
+                            warnings.append(f"Invalid runtime paste text at step {index+1}");continue
+                        try:
+                            import pyperclip
+                            previous=pyperclip.paste()
+                            try:
+                                pyperclip.copy(text_value)
+                                pyautogui.hotkey("ctrl","v")
+                                time.sleep(0.15)
+                            finally:
+                                pyperclip.copy(previous)
+                        except Exception as exc:
+                            warnings.append(f"Clipboard paste failed at step {index+1}: {str(exc)[:100]}");continue
+                    elif action=="clear_input":
                         resolved=resolve_target(step,(width,height),bounds,uia_resolver=uia_resolver,ocr_resolver=ocr_resolver)
-                        pyautogui.moveTo(resolved["x"],resolved["y"])
-                        adaptations.append({"step":index+1,"strategy":resolved["strategy"],"attempts":resolved["attempts"]})
-                    dx=float(step.get("delta_x",0))
-                    dy=float(step.get("delta_y",0))
-                    if not math.isfinite(dx) or not math.isfinite(dy) or abs(dx)>2400 or abs(dy)>2400:
-                        warnings.append(f"Invalid scroll delta at step {index+1}")
-                        continue
-                    if dy:
-                        pyautogui.scroll(int(dy/120))
-                    if dx and os.name=="nt":
-                        import ctypes
-                        ctypes.windll.user32.mouse_event(0x01000,0,0,ctypes.c_ulong(int(dx)).value,0)
-                else:
-                    warnings.append(f"Unsupported workflow action at step {index+1}: {str(action)[:40]}")
-                    continue
-                executed+=1
+                        pyautogui.click(resolved["x"],resolved["y"])
+                        focused=clear_input_and_verify(None,lambda:pyautogui.hotkey("ctrl","a"))
+                        if not focused:warnings.append(f"Input focus could not be verified at step {index+1}")
+                        adaptations.append({"step":index+1,"strategy":resolved["strategy"],"input_focus_verified":focused})
+                    elif action in {"key_down","key_up"}:
+                        raw_key=str(step.get("key",""))[:32].casefold()
+                        key=key_aliases.get(raw_key,raw_key)
+                        allowed=set(getattr(pyautogui,"KEYBOARD_KEYS",()))
+                        if not key or (len(key)!=1 and key not in allowed):
+                            warnings.append(f"Unsupported keyboard event at step {index+1}");continue
+                        if action=="key_down":
+                            if key not in pressed_keys:pyautogui.keyDown(key);pressed_keys.add(key)
+                        elif key in pressed_keys:pyautogui.keyUp(key);pressed_keys.discard(key)
+                    elif action=="mouse_scroll":
+                        if "x" in step and "y" in step:
+                            resolved=resolve_target(step,(width,height),bounds,uia_resolver=uia_resolver,ocr_resolver=ocr_resolver)
+                            pyautogui.moveTo(resolved["x"],resolved["y"])
+                            adaptations.append({"step":index+1,"strategy":resolved["strategy"],"attempts":resolved["attempts"]})
+                        dx=float(step.get("delta_x",0));dy=float(step.get("delta_y",0))
+                        if not math.isfinite(dx) or not math.isfinite(dy) or abs(dx)>2400 or abs(dy)>2400:
+                            warnings.append(f"Invalid scroll delta at step {index+1}");continue
+                        if dy:pyautogui.scroll(int(dy/120))
+                        if dx and os.name=="nt":
+                            import ctypes
+                            ctypes.windll.user32.mouse_event(0x01000,0,0,ctypes.c_ulong(int(dx)).value,0)
+                    else:
+                        warnings.append(f"Unsupported workflow action at step {index+1}: {str(action)[:40]}");continue
+                    executed+=1
+                    last_completed_step_index=index
+                    self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=index,variables=runtime_vars)
+                if cancelled:break
+                resume_step=-1
         finally:
             for key in tuple(pressed_keys):
-                try:
-                    pyautogui.keyUp(key)
-                except Exception:
-                    warnings.append(f"Unable to release replay key: {key}")
+                try:pyautogui.keyUp(key)
+                except Exception:warnings.append(f"Unable to release replay key: {key}")
                 pressed_keys.discard(key)
         return {"steps":len(steps),"executed":executed,"dry_run":False,"warnings":warnings,
-                "adaptations":adaptations,"popup_events_handled":popup_events,"cancelled":cancelled}
+                "adaptations":adaptations,"popup_events_handled":popup_events,"cancelled":cancelled,
+                "workflow_id":workflow_id,"run_id":run_id,"checkpoint_path":str(cp),
+                "last_completed_step_index":last_completed_step_index}
 
 
 def annotate_workflow(path: Path, name: str, tags: list[str] | None = None, notes: str = "") -> Path:
@@ -408,6 +531,15 @@ def convert_session_recording_to_workflow(filename: str, recordings_folder: Path
             last_pointer = (round(float(x), 6), round(float(y), 6))
             step.update({"x": last_pointer[0], "y": last_pointer[1],
                          "coordinate_mode": "screen", "button": event.get("button", "left")})
+            anchor = event.get("anchor")
+            if isinstance(anchor, dict) and any(anchor.get(key) for key in ("name", "role", "text")):
+                safe_anchor = {key: anchor[key] for key in ("name", "role", "text", "template_png") if isinstance(anchor.get(key), str)}
+                if safe_anchor:
+                    step["anchor"] = safe_anchor
+                    step["wait_for"] = {key: safe_anchor[key] for key in ("name", "role", "text") if safe_anchor.get(key)}
+                    step["wait_timeout_seconds"] = 15
+                    step["scroll_until_found"] = True
+                    step["max_scroll_attempts"] = 5
         elif action in {"key_down", "key_up"}:
             key = event.get("key")
             if key not in {"ctrl", "alt", "shift", "win", "enter", "tab", "esc", "backspace",

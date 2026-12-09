@@ -124,6 +124,10 @@ class WorkflowSaveIn(BaseModel):
 
 class WorkflowRunIn(BaseModel):
     device_id: str = Field(min_length=8, max_length=64)
+    variables: dict[str, Any] = Field(default_factory=dict)
+    batch_records: list[dict[str, Any]] | None = Field(default=None, max_length=1000)
+    run_id: str | None = Field(default=None, min_length=8, max_length=80)
+    resume: bool = False
 
 
 _attempts: dict[str, list[float]] = defaultdict(list)
@@ -320,10 +324,13 @@ def audit_logs(authorization: str | None = Header(default=None), db: Session = D
     return [{"action":r.action,"user_id":r.user_id,"device_id":r.device_id,"detail":r.detail,"at":r.created_at.isoformat()} for r in rows]
 
 
-def _validate_workflow_steps(steps: list[dict[str, Any]], allow_browser_host_actions: bool = False) -> None:
+def _validate_workflow_steps(steps: list[dict[str, Any]], allow_browser_host_actions: bool = False,
+                            allow_runtime_text: bool = False) -> None:
     allowed_actions = {"mouse_down", "key_down", "key_up", "mouse_scroll", "clear_input", "checkpoint"}
     if allow_browser_host_actions:
         allowed_actions.update({"mouse_move", "text"})
+    if allow_runtime_text:
+        allowed_actions.add("paste_text")
     safe_keys = {"ctrl", "alt", "shift", "win", "enter", "tab", "esc", "backspace",
                  "delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "space"}
     for step in steps:
@@ -339,10 +346,11 @@ def _validate_workflow_steps(steps: list[dict[str, Any]], allow_browser_host_act
                 raise HTTPException(422, "Workflow pointer coordinates must be normalized")
             if action == "mouse_down" and step.get("button", "left") not in {"left", "middle", "right"}:
                 raise HTTPException(422, "Workflow mouse button is invalid")
-        elif action == "text":
+        elif action in {"text", "paste_text"}:
             value = step.get("text")
-            if not isinstance(value, str) or not 0 < len(value) <= 512:
-                raise HTTPException(422, "Browser Host text steps must contain 1 to 512 characters")
+            maximum = 512 if action == "text" else 10000
+            if not isinstance(value, str) or not 0 < len(value) <= maximum:
+                raise HTTPException(422, "Workflow text must be a bounded non-empty string")
         elif action in {"key_down", "key_up"} and step.get("key") not in safe_keys:
             raise HTTPException(422, "Printable or unsupported keyboard keys are not permitted in workflows")
         elif action == "mouse_scroll":
@@ -383,7 +391,7 @@ def _private_workflow_payload(source: dict[str, Any]) -> dict[str, Any]:
         elif isinstance(value, list):
             for item in value: inspect(item)
     inspect(source)
-    _validate_workflow_steps(steps, allow_browser_host_actions=browser_host_workflow)
+    _validate_workflow_steps(steps, allow_browser_host_actions=browser_host_workflow, allow_runtime_text=True)
     clean = json.loads(encoded)
     clean["name"] = " ".join(str(clean.get("name") or "Untitled workflow").split())[:120] or "Untitled workflow"
     clean["tags"] = [str(tag).strip()[:32] for tag in clean.get("tags", [])[:12] if str(tag).strip()] if isinstance(clean.get("tags"), list) else []
@@ -439,14 +447,55 @@ async def run_saved_workflow(workflow_id: int, data: WorkflowRunIn,
     if host is None:
         raise HTTPException(409, "The Windows host is offline")
     workflow = _private_workflow_payload(workflow_row.workflow)
+    run_id = data.run_id or secrets.token_urlsafe(18)
+    runtime_payload = {"variables": data.variables, "batch_records": data.batch_records or []}
     try:
+        if len(json.dumps(runtime_payload, ensure_ascii=False).encode("utf-8")) > 2_000_000:
+            raise HTTPException(413, "Runtime workflow variables exceed the 2 MB limit")
+        if any(not isinstance(value, (str, int, float, bool, type(None))) for value in data.variables.values()):
+            raise HTTPException(422, "Runtime variables must be scalar values")
+        if any(not isinstance(row, dict) or any(not isinstance(value, (str, int, float, bool, type(None))) for value in row.values())
+               for row in (data.batch_records or [])):
+            raise HTTPException(422, "Batch rows must contain scalar values")
         await host.send_json({"type": "workflow_run", "workflow_id": workflow_row.id,
-                              "workflow": workflow})
+                              "workflow": workflow, "variables": data.variables,
+                              "batch_records": data.batch_records or [], "run_id": run_id,
+                              "resume": data.resume})
     except (WebSocketDisconnect, OSError, RuntimeError):
         raise HTTPException(503, "Could not deliver workflow to the Windows host")
     audit(db, "workflow.run_requested", user.id, device.device_id,
           detail=f"workflow_id={workflow_row.id}")
-    return {"id": workflow_row.id, "detail": "Workflow replay request delivered to the connected host."}
+    return {"id": workflow_row.id, "run_id": run_id, "detail": "Workflow replay request delivered to the connected host."}
+
+
+@app.post("/api/workflows/{workflow_id}/resume")
+async def resume_saved_workflow(workflow_id: int, data: WorkflowRunIn,
+                                authorization: str | None = Header(default=None),
+                                db: Session = Depends(db_session)):
+    user = current_user(authorization, db)
+    if user.role not in ("admin", "technician"):
+        raise HTTPException(403, "Read-only users cannot resume host workflows")
+    workflow_row = db.scalar(select(SavedWorkflow).where(
+        SavedWorkflow.id == workflow_id, SavedWorkflow.owner_id == user.id
+    ))
+    device = db.scalar(select(Device).where(
+        Device.device_id == data.device_id, Device.owner_id == user.id
+    ))
+    if not workflow_row or not device:
+        raise HTTPException(404, "Workflow or owned host device not found")
+    if not hub.is_approved(device.device_id):
+        raise HTTPException(409, "The host must be online with an approved viewer session")
+    host = hub.hosts.get(device.device_id)
+    if host is None:
+        raise HTTPException(409, "The Windows host is offline")
+    try:
+        await host.send_json({"type": "workflow_resume", "workflow_id": workflow_row.id,
+                              "run_id": data.run_id})
+    except (WebSocketDisconnect, OSError, RuntimeError):
+        raise HTTPException(503, "Could not deliver workflow resume signal")
+    audit(db, "workflow.resume_requested", user.id, device.device_id,
+          detail=f"workflow_id={workflow_row.id}")
+    return {"id": workflow_row.id, "detail": "Workflow resume signal delivered to the connected host."}
 
 
 @app.delete("/api/workflows/{workflow_id}")
@@ -765,7 +814,7 @@ def validate_control(event: dict) -> bool:
             return math.isfinite(dx) and math.isfinite(dy) and abs(dx) <= 2400 and abs(dy) <= 2400
         except (TypeError, ValueError):
             return False
-    if kind == "workflow_replay":
+    if kind in {"workflow_replay", "workflow_resume"}:
         return set(event.keys()).issubset({"type", "event"})
     return False
 

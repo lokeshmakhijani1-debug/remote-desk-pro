@@ -57,36 +57,68 @@ def _ocr_anchor(anchor: dict[str, Any]):
     except Exception:
         return None
 
+def _template_anchor(anchor: dict[str, Any], screen_size: tuple[int,int]):
+    """Optional icon-only match using a bounded, caller-supplied PNG patch."""
+    encoded = anchor.get("template_png")
+    if not isinstance(encoded, str) or len(encoded) > 90000:
+        return None
+    try:
+        import base64
+        import cv2
+        import numpy as np
+        import pyautogui
+        raw = base64.b64decode(encoded, validate=True)
+        if len(raw) > 65536:
+            return None
+        template = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        screen = cv2.cvtColor(np.asarray(pyautogui.screenshot()), cv2.COLOR_RGB2GRAY)
+        if template is None or template.size == 0 or template.shape[0] > screen.shape[0] or template.shape[1] > screen.shape[1]:
+            return None
+        result = cv2.matchTemplate(screen, template, cv2.TM_CCOEFF_NORMED)
+        _, score, _, location = cv2.minMaxLoc(result)
+        if score < 0.86:
+            return None
+        return (location[0] + template.shape[1]//2, location[1] + template.shape[0]//2)
+    except Exception:
+        return None
+
 def resolve_target(step: dict[str, Any], screen_size: tuple[int,int],
                    window_bounds: tuple[int,int,int,int] | None = None, *,
                    uia_resolver: Callable[[dict[str,Any],Any],Any] | None = None,
-                   ocr_resolver: Callable[[dict[str,Any]],Any] | None = None) -> dict[str,Any]:
+                   ocr_resolver: Callable[[dict[str,Any]],Any] | None = None,
+                   strategy: str | None = None) -> dict[str,Any]:
     anchor = step.get("anchor") if isinstance(step.get("anchor"),dict) else {}
+    tiers=[]
+    if anchor.get("name") or anchor.get("role"): tiers.append("uia")
+    if anchor.get("text"): tiers.append("ocr")
+    if anchor.get("template_png"): tiers.append("template")
+    tiers.append("relative")
+    if strategy: tiers=[strategy]
     attempts=[]
-    if anchor.get("name") or anchor.get("role"):
+    for tier in tiers:
+        point=None
         try:
-            point=(uia_resolver or _uia_anchor)(anchor,window_bounds)
-            if point and len(point)==2:
-                return {"x":int(point[0]),"y":int(point[1]),"strategy":"uia","attempts":["uia"]}
+            if tier=="uia" and (anchor.get("name") or anchor.get("role")):
+                point=(uia_resolver or _uia_anchor)(anchor,window_bounds)
+            elif tier=="ocr" and anchor.get("text"):
+                point=(ocr_resolver or _ocr_anchor)(anchor)
+            elif tier=="template" and anchor.get("template_png"):
+                point=_template_anchor(anchor,screen_size)
         except Exception:
-            pass
-        attempts.append("uia")
-    if anchor.get("text"):
-        try:
-            point=(ocr_resolver or _ocr_anchor)(anchor)
-            if point and len(point)==2:
-                return {"x":int(point[0]),"y":int(point[1]),"strategy":"ocr","attempts":attempts+["ocr"]}
-        except Exception:
-            pass
-        attempts.append("ocr")
-    sw,sh=max(1,int(screen_size[0])),max(1,int(screen_size[1]))
-    x=max(0.0,min(1.0,float(step.get("x",0))))
-    y=max(0.0,min(1.0,float(step.get("y",0))))
-    if window_bounds:
-        left,top,right,bottom=window_bounds
-        if right>left and bottom>top:
-            return {"x":round(left+x*(right-left)),"y":round(top+y*(bottom-top)),"strategy":"relative","attempts":attempts+["relative"]}
-    return {"x":round(x*(sw-1)),"y":round(y*(sh-1)),"strategy":"normalized","attempts":attempts+["normalized"]}
+            point=None
+        attempts.append(tier)
+        if point and len(point)==2:
+            return {"x":int(point[0]),"y":int(point[1]),"strategy":tier,"attempts":attempts}
+        if tier=="relative":
+            sw,sh=max(1,int(screen_size[0])),max(1,int(screen_size[1]))
+            x=max(0.0,min(1.0,float(step.get("x",0))))
+            y=max(0.0,min(1.0,float(step.get("y",0))))
+            if window_bounds:
+                left,top,right,bottom=window_bounds
+                if right>left and bottom>top:
+                    return {"x":round(left+x*(right-left)),"y":round(top+y*(bottom-top)),"strategy":"relative","attempts":attempts}
+            return {"x":round(x*(sw-1)),"y":round(y*(sh-1)),"strategy":"normalized","attempts":attempts}
+    return {"x":0,"y":0,"strategy":"unresolved","attempts":attempts}
 
 def wait_until(predicate: Callable[[],bool], timeout_seconds: float, interval_seconds: float=0.2) -> bool:
     deadline=time.monotonic()+max(0.0,min(float(timeout_seconds),120.0))
@@ -101,15 +133,94 @@ def wait_until(predicate: Callable[[],bool], timeout_seconds: float, interval_se
             return False
         time.sleep(min(max(0.05,float(interval_seconds)),remaining))
 
-def wait_for_anchor(anchor: dict[str,Any], timeout_seconds: float=15.0, *, uia_resolver=None, ocr_resolver=None) -> bool:
+def wait_for_anchor(anchor: dict[str,Any], timeout_seconds: float=15.0, *, uia_resolver=None, ocr_resolver=None,
+                    scroll_until_found: bool=False, max_scroll_attempts: int=5, scroll_delta: int=-3) -> bool:
     def ready():
         if anchor.get("name") or anchor.get("role"):
-            if (uia_resolver or _uia_anchor)(anchor,None):
+            point=(uia_resolver or _uia_anchor)(anchor,None)
+            if point and len(point)==2 and point[0]>=0 and point[1]>=0:
                 return True
         if anchor.get("text"):
-            return bool((ocr_resolver or _ocr_anchor)(anchor))
+            point=(ocr_resolver or _ocr_anchor)(anchor)
+            return bool(point and len(point)==2 and point[0]>=0 and point[1]>=0)
         return False
+    if ready(): return True
+    if scroll_until_found:
+        try:
+            import pyautogui
+            for _ in range(max(0,min(int(max_scroll_attempts),20))):
+                pyautogui.scroll(int(scroll_delta))
+                if wait_until(ready,min(1.0,max(0.1,float(timeout_seconds)))):
+                    return True
+        except Exception:
+            pass
     return wait_until(ready,timeout_seconds)
+
+def wait_for_target_stability(step: dict[str,Any], screen_size: tuple[int,int], window_bounds=None,
+                              timeout_seconds: float=15.0, *, uia_resolver=None, ocr_resolver=None) -> bool:
+    anchor=step.get("anchor") if isinstance(step.get("anchor"),dict) else {}
+    if not anchor: return True
+    def stable():
+        for tier in ("uia","ocr","template"):
+            result=resolve_target(step,screen_size,window_bounds,uia_resolver=uia_resolver,
+                                  ocr_resolver=ocr_resolver,strategy=tier)
+            if result["strategy"]==tier and result["x"]>=0 and result["y"]>=0:
+                return True
+        return False
+    return wait_until(stable,timeout_seconds)
+
+def dismiss_common_popups(window_bounds=None) -> bool:
+    """Dismiss common non-destructive buttons in the active window only."""
+    labels={"close","dismiss","not now","skip","ok","×","x","accept cookies","reject optional"}
+    try:
+        from pywinauto import Desktop
+        for window in Desktop(backend="uia").windows():
+            for control in window.descendants():
+                try:
+                    role=str(control.element_info.control_type or "").casefold()
+                    label=" ".join(str(control.window_text() or "").casefold().split())
+                    if role!="button" or label not in labels: continue
+                    rect=control.rectangle()
+                    if rect.right<=rect.left or rect.bottom<=rect.top: continue
+                    x=(rect.left+rect.right)//2; y=(rect.top+rect.bottom)//2
+                    if window_bounds and not (window_bounds[0]<=x<=window_bounds[2] and window_bounds[1]<=y<=window_bounds[3]): continue
+                    control.click_input()
+                    return True
+                except Exception: continue
+    except Exception: pass
+    try:
+        import pyautogui, pytesseract
+        from pytesseract import Output
+        data=pytesseract.image_to_data(pyautogui.screenshot(),output_type=Output.DICT)
+        for i,token in enumerate(data.get("text",[])):
+            if " ".join(str(token).casefold().split()) in labels:
+                x=int(data["left"][i])+int(data["width"][i])//2
+                y=int(data["top"][i])+int(data["height"][i])//2
+                if not window_bounds or (window_bounds[0]<=x<=window_bounds[2] and window_bounds[1]<=y<=window_bounds[3]):
+                    pyautogui.click(x,y); return True
+    except Exception: pass
+    return False
+
+def detect_human_intervention() -> str | None:
+    """Detect CAPTCHA/OTP challenges without attempting to solve them."""
+    terms=("captcha","verify you are human","enter otp","enter verification code","two-factor","two factor authentication")
+    try:
+        import pyautogui, pytesseract
+        text=str(pytesseract.image_to_string(pyautogui.screenshot())).casefold()
+        for term in terms:
+            if term in text: return term
+    except Exception: pass
+    try:
+        from pywinauto import Desktop
+        for window in Desktop(backend="uia").windows():
+            for control in window.descendants():
+                try:
+                    text=str(control.window_text() or "").casefold()
+                    for term in terms:
+                        if term in text: return term
+                except Exception: continue
+    except Exception: pass
+    return None
 
 def dismiss_known_popups(handler: Callable[[],bool] | None) -> bool:
     """Invoke only an explicitly supplied, application-specific safe popup handler."""
