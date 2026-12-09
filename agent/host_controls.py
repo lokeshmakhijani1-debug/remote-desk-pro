@@ -238,8 +238,26 @@ def set_privacy_input_locked(enabled: bool, on_emergency_unlock=None) -> bool:
             hook_proc_type = ctypes.WINFUNCTYPE(
                 ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
             )
+            user32.SetWindowsHookExW.argtypes = [
+                ctypes.c_int, hook_proc_type, ctypes.c_void_p, wintypes.DWORD
+            ]
+            user32.SetWindowsHookExW.restype = ctypes.c_void_p
+            user32.CallNextHookEx.argtypes = [
+                ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
+            ]
+            user32.CallNextHookEx.restype = ctypes.c_ssize_t
+            user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+            user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+            user32.GetMessageW.argtypes = [
+                ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT
+            ]
+            user32.GetMessageW.restype = ctypes.c_int
+            user32.PeekMessageW.argtypes = [
+                ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT
+            ]
+            kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+            kernel32.GetModuleHandleW.restype = ctypes.c_void_p
             call_next = user32.CallNextHookEx
-            call_next.restype = ctypes.c_ssize_t
 
             def next_hook(hook, code, message, data):
                 return call_next(hook, code, message, data)
