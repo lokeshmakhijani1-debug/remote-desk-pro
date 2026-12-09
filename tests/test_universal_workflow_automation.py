@@ -230,3 +230,22 @@ def test_icon_only_template_does_not_create_ambiguous_role_wait(tmp_path, monkey
     step = json.loads(output.read_text(encoding="utf-8"))["steps"][0]
     assert step["anchor"]["template_png"] == "AA=="
     assert "wait_for" not in step
+
+
+def test_csv_rows_drive_batch_variable_substitution(tmp_path, monkeypatch):
+    fake = _fake_pyautogui(monkeypatch)
+    clipboard = {"value": ""}
+    pasted = []
+    fake.hotkey.side_effect = lambda *_: pasted.append(clipboard["value"])
+    pyperclip = SimpleNamespace(
+        paste=lambda: clipboard["value"],
+        copy=lambda value: clipboard.update(value=str(value)),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "pyperclip", pyperclip)
+    path = _workflow(tmp_path, [{"action": "paste_text", "text": "{{candidate}}:{{city}}"}])
+    result = WorkflowReplayEngine(tmp_path).replay(
+        path, csv_text="candidate,city\nAsha,Ahmedabad\nRavi,Jaipur\n",
+        run_id="csv-test",
+    )
+    assert pasted == ["Asha:Ahmedabad", "Ravi:Jaipur"]
+    assert result["executed"] == 2
