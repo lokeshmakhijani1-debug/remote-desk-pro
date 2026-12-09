@@ -12,6 +12,7 @@ from typing import Callable, Optional
 log = logging.getLogger("remote-desk-agent.privacy")
 
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
+SS_BLACKRECT = 0x00000004
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x08000000
 WS_EX_LAYERED = 0x00080000
@@ -190,7 +191,7 @@ class PrivacyBanner:
                 result = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
                 if result <= 0:
                     break
-                if msg.message == WM_HOTKEY and msg.wParam == EMERGENCY_HOTKEY_ID:
+                if msg.message == 0x0312 and msg.wParam == 0x5244:
                     log.warning("Privacy curtain emergency unlock shortcut pressed")
                     self._trigger_unlock()
                     break
