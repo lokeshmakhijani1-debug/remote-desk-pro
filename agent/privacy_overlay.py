@@ -182,7 +182,7 @@ class PrivacyBanner:
             if self._stop_flag.is_set():
                 return
             registered = bool(user32.RegisterHotKey(
-                None, EMERGENCY_HOTKEY_ID, EMERGENCY_HOTKEY_MODIFIERS, EMERGENCY_HOTKEY_KEY
+                None, 0x5244, 0x0002 | 0x0001 | 0x0004, ord("U")
             ))
             if not registered:
                 log.warning("Privacy emergency hotkey Ctrl+Alt+Shift+U could not be registered")
@@ -257,15 +257,15 @@ class PrivacyBanner:
                 hwnd_value, wintypes.HWND(HWND_TOPMOST), left, top, width, height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
             )
-            affinity_ok = bool(user32.SetWindowDisplayAffinity(hwnd_value, WDA_EXCLUDEFROMCAPTURE))
+            affinity_ok = bool(user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
             if not affinity_ok:
-                self._affinity_failures.append(hwnd)
+                self._affinity_failures.append(int(hwnd))
                 error = ctypes.get_last_error()
                 log.error("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed hwnd=%s winerror=%s", hwnd, error)
             else:
                 log.info("Privacy curtain capture exclusion applied hwnd=%s", hwnd)
         except Exception:
-            self._affinity_failures.append(hwnd)
+            self._affinity_failures.append(int(hwnd))
             log.exception("Could not fully configure privacy curtain hwnd=%s", hwnd)
         return hwnd
 
