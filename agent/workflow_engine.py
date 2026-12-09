@@ -386,6 +386,10 @@ class WorkflowReplayEngine:
                             if attempt:
                                 time.sleep(min(0.25*(2**(attempt-1)),1.0))
                             resolved=resolve_target(step,(width,height),bounds,uia_resolver=uia_resolver,ocr_resolver=ocr_resolver,strategy=strategy)
+                            if resolved.get("strategy") == "unresolved" and strategy == "template":
+                                # A missing optional icon patch falls back to the original relative-coordinate tier.
+                                resolved=resolve_target(step,(width,height),bounds,uia_resolver=uia_resolver,
+                                                        ocr_resolver=ocr_resolver,strategy="relative")
                             if (resolved.get("strategy") == "unresolved"
                                     or not isinstance(resolved.get("x"), int)
                                     or not isinstance(resolved.get("y"), int)):
