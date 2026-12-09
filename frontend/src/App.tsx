@@ -55,7 +55,7 @@ export default function App(){
   return element;
  }
  function attachRemoteAudio(event:RTCTrackEvent){
-  const remoteStream=event.streams?.[0];if(!remoteStream)return;
+  const remoteStream=event.streams?.[0]||new MediaStream([event.track]);
   const element=remoteAudioElRef.current||prepareRemoteAudioPlayback();element.srcObject=remoteStream;element.muted=false;element.volume=1;
   void element.play().catch(()=>setToast("Tap the page once to enable remote audio playback."));
  }
@@ -69,7 +69,7 @@ export default function App(){
    setToast("Wait until the Windows host approves this authenticated session before starting audio. No second password is required.");return;
   }
   try{
-   const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{ideal:true},noiseSuppression:true,autoGainControl:true},video:false});
+   const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{ideal:true},noiseSuppression:{ideal:true},autoGainControl:{ideal:true}},video:false});
    localAudioRef.current=stream;
    audioCallWantedRef.current=true;
    const configuredIceServers=sessionRef.current?.ice_servers?.filter(server=>server&&typeof server.urls==="string"&&server.urls.trim())||[];
@@ -153,7 +153,7 @@ export default function App(){
       pcRef.current?.close();pcRef.current=null;pendingAudioIceRef.current=[];
       if(remoteAudioElRef.current){remoteAudioElRef.current.srcObject=null;remoteAudioElRef.current.remove();remoteAudioElRef.current=null;}
       prepareRemoteAudioPlayback();
-      const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{ideal:true},noiseSuppression:true,autoGainControl:true},video:false});
+      const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{ideal:true},noiseSuppression:{ideal:true},autoGainControl:{ideal:true}},video:false});
       localAudioRef.current=stream;audioCallWantedRef.current=true;
       const configuredIceServers=sessionRef.current?.ice_servers?.filter(server=>server&&typeof server.urls==="string"&&server.urls.trim())||[];
       const pc=new RTCPeerConnection({iceServers:configuredIceServers.length?configuredIceServers:[{urls:"stun:stun.l.google.com:19302"}]});
