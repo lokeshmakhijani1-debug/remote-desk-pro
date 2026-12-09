@@ -204,3 +204,7 @@ def test_sensitive_runtime_variables_are_not_substituted_or_checkpointed(tmp_pat
     assert pasted == ["{{password}} / Nina"]
     assert "password" not in checkpoint["variables"]
     assert checkpoint["variables"] == {"name": "Nina"}
+
+
+def test_template_patch_payload_is_size_bounded():
+    assert adaptive._template_anchor({"template_png": "A" * 90001}, (1000, 800)) is None
