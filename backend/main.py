@@ -126,6 +126,7 @@ class WorkflowRunIn(BaseModel):
     device_id: str = Field(min_length=8, max_length=64)
     variables: dict[str, Any] = Field(default_factory=dict)
     batch_records: list[dict[str, Any]] | None = Field(default=None, max_length=1000)
+    csv_data: str | None = Field(default=None, max_length=2_000_000)
     run_id: str | None = Field(default=None, min_length=8, max_length=80)
     resume: bool = False
 
@@ -448,7 +449,10 @@ async def run_saved_workflow(workflow_id: int, data: WorkflowRunIn,
         raise HTTPException(409, "The Windows host is offline")
     workflow = _private_workflow_payload(workflow_row.workflow)
     run_id = data.run_id or secrets.token_urlsafe(18)
-    runtime_payload = {"variables": data.variables, "batch_records": data.batch_records or []}
+    if data.csv_data is not None and data.batch_records:
+        raise HTTPException(422, "Supply batch_records or csv_data, not both")
+    runtime_payload = {"variables": data.variables, "batch_records": data.batch_records or [],
+                       "csv_data": data.csv_data}
     try:
         if len(json.dumps(runtime_payload, ensure_ascii=False).encode("utf-8")) > 2_000_000:
             raise HTTPException(413, "Runtime workflow variables exceed the 2 MB limit")
@@ -459,7 +463,7 @@ async def run_saved_workflow(workflow_id: int, data: WorkflowRunIn,
             raise HTTPException(422, "Batch rows must contain scalar values")
         await host.send_json({"type": "workflow_run", "workflow_id": workflow_row.id,
                               "workflow": workflow, "variables": data.variables,
-                              "batch_records": data.batch_records or [], "run_id": run_id,
+                              "batch_records": data.batch_records or [], "csv_data": data.csv_data, "run_id": run_id,
                               "resume": data.resume})
     except (WebSocketDisconnect, OSError, RuntimeError):
         raise HTTPException(503, "Could not deliver workflow to the Windows host")

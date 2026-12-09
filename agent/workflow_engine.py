@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import csv, io
 import json, os, re, sys, threading, time, uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -242,7 +243,7 @@ class WorkflowReplayEngine:
     def replay(self,path:Path|None=None,*,dry_run:bool=False,
                popup_handler=None,readiness_waiter=None,uia_resolver=None,ocr_resolver=None,
                cancel_event=None, variables:dict[str,Any]|None=None,
-               batch_records:list[dict[str,Any]]|None=None, workflow_id:Any=None,
+               batch_records:list[dict[str,Any]]|None=None, csv_text:str|None=None, workflow_id:Any=None,
                run_id:str|None=None, checkpoint_path:Path|None=None, resume:bool=False,
                resume_event=None, status_callback=None, human_detector=None,
                click_verifier=None)->dict[str,Any]:
@@ -263,7 +264,22 @@ class WorkflowReplayEngine:
         warnings=[]; adaptations=[]; popup_events=0; executed=0; cancelled=False
         pressed_keys=set()
         key_aliases={"control":"ctrl","escape":"esc","return":"enter","spacebar":"space","page_up":"pageup","page_down":"pagedown","windows":"win"}
-        records=batch_records if isinstance(batch_records,list) and batch_records else [variables or {}]
+        if csv_text is not None:
+            if batch_records:
+                raise ValueError("Supply batch_records or csv_text, not both.")
+            if not isinstance(csv_text,str) or len(csv_text.encode("utf-8"))>2_000_000:
+                raise ValueError("CSV batch input exceeds the 2 MB limit.")
+            reader=csv.DictReader(io.StringIO(csv_text))
+            headers=reader.fieldnames or []
+            if not headers or len(headers)>100 or any(not str(h).strip() for h in headers) or len(set(headers))!=len(headers):
+                raise ValueError("CSV must contain unique, non-empty column headers.")
+            records=[]
+            for row in reader:
+                if len(records)>=1000 or None in row:
+                    raise ValueError("CSV batch must contain at most 1000 well-formed rows.")
+                records.append({str(k):str(v or "")[:10000] for k,v in row.items() if k is not None})
+        else:
+            records=batch_records if isinstance(batch_records,list) and batch_records else [variables or {}]
         if len(records)>1000 or any(not isinstance(row,dict) for row in records):
             raise ValueError("Batch input must contain at most 1000 object records.")
         run_id=re.sub(r"[^A-Za-z0-9_-]", "", str(run_id or uuid.uuid4().hex))[:80] or uuid.uuid4().hex

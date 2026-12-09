@@ -1025,14 +1025,15 @@ async def run_once(args, stop_event=None):
                             workflow_resume_event.set()
                             runtime_variables = message.get("variables") if isinstance(message.get("variables"), dict) else {}
                             runtime_batch_records = message.get("batch_records") if isinstance(message.get("batch_records"), list) else None
+                            runtime_csv_data = message.get("csv_data") if isinstance(message.get("csv_data"), str) else None
                             runtime_run_id = message.get("run_id")
                             runtime_resume = bool(message.get("resume", False))
-                            async def execute_saved_workflow(engine, workflow_path, variables, batch_records, run_id, resume):
+                            async def execute_saved_workflow(engine, workflow_path, variables, batch_records, csv_data, run_id, resume):
                                 try:
                                     result = await asyncio.to_thread(
                                         engine.replay, workflow_path, cancel_event=workflow_replay_cancel,
                                         popup_handler=dismiss_common_popups,
-                                        variables=variables, batch_records=batch_records,
+                                        variables=variables, batch_records=batch_records, csv_text=csv_data,
                                         workflow_id=workflow_id, run_id=run_id, resume=resume,
                                         resume_event=workflow_resume_event, status_callback=report_workflow_status)
                                     if result.get("cancelled"):
@@ -1049,7 +1050,7 @@ async def run_once(args, stop_event=None):
                                 if streaming.is_set():
                                     await ws.send(json.dumps({"type": "workflow_replay_status", "detail": detail}))
                             workflow_replay_task = asyncio.create_task(execute_saved_workflow(
-                                replay_engine, target, runtime_variables, runtime_batch_records, runtime_run_id, runtime_resume))
+                                replay_engine, target, runtime_variables, runtime_batch_records, runtime_csv_data, runtime_run_id, runtime_resume))
                             await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "Saved workflow replay started on the host."}))
                     except Exception as exc:
                         log.warning("Saved workflow replay request rejected: %s", exc)
