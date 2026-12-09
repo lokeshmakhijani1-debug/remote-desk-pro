@@ -692,6 +692,15 @@ class DesktopApp:
 
     def _agent_audio_state(self, state):
         """Receive audio state/actions from the relay loop without creating new windows."""
+        if state.get("incoming_cancelled"):
+            def cancel_incoming():
+                self.audio_incoming_request = None
+                self.audio_status_var.set(state.get("status", "Incoming call cancelled"))
+                enabled = self.audio_connected
+                self.audio_call_btn.configure(text="Start Call", state="normal" if enabled else "disabled")
+                self.audio_hangup_btn.configure(text="Hang Up", state="normal" if enabled else "disabled")
+            self.root.after(0, cancel_incoming)
+            return
         if "incoming_request" in state:
             request = state["incoming_request"]
             def show_incoming():
@@ -712,8 +721,7 @@ class DesktopApp:
             self.audio_connected = bool(state.get("connected"))
             self.audio_muted = bool(state.get("muted"))
             self.audio_status_var.set(state.get("status", "Waiting for a viewer"))
-            if not self.audio_connected:
-                self.audio_incoming_request = None
+            self.audio_incoming_request = None
             self.audio_call_btn.configure(
                 text="Start Call", state="normal" if self.audio_connected else "disabled"
             )
