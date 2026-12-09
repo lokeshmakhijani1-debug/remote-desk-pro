@@ -45,78 +45,14 @@ def enumerate_monitors() -> list[dict[str, Any]]:
 
 
 def set_local_input_locked(enabled: bool, timeout_seconds: int = 90) -> bool:
-    """Block physical Windows input on a dedicated thread with a same-thread watchdog unlock."""
-    global _LOCK_RELEASE, _LOCK_THREAD, _INPUT_LOCKED
-    if os.name != "nt":
-        return False
+    """Block physical input while allowing injected remote-control events."""
+    return set_privacy_input_locked(
+        enabled, timeout_seconds=timeout_seconds if enabled else None
+    )
 
-    if not enabled:
-        with _LOCK:
-            release, worker = _LOCK_RELEASE, _LOCK_THREAD
-        if release is None:
-            return True
-        release.set()
-        if worker is not None and worker is not threading.current_thread():
-            worker.join(timeout=4)
-        return worker is None or not worker.is_alive()
-
-    timeout = max(15, min(120, int(timeout_seconds)))
-    ready = threading.Event()
-    release = threading.Event()
-    result = {"blocked": False}
-
-    with _LOCK:
-        if _INPUT_LOCKED and _LOCK_RELEASE is not None:
-            return True
-
-        def hold_blocked_input() -> None:
-            global _LOCK_RELEASE, _LOCK_THREAD, _INPUT_LOCKED
-            import ctypes
-            user32 = None
-            try:
-                user32 = ctypes.WinDLL("user32", use_last_error=True)
-                result["blocked"] = bool(user32.BlockInput(True))
-            except Exception:
-                result["blocked"] = False
-            finally:
-                ready.set()
-            try:
-                if result["blocked"]:
-                    # BlockInput(FALSE) must be called by the same thread that
-                    # successfully called BlockInput(TRUE); do not use Timer.
-                    release.wait(timeout)
-            finally:
-                if result["blocked"] and user32 is not None:
-                    try:
-                        user32.BlockInput(False)
-                    except Exception:
-                        pass
-                with _LOCK:
-                    if _LOCK_RELEASE is release:
-                        _INPUT_LOCKED = False
-                        _LOCK_RELEASE = None
-                        _LOCK_THREAD = None
-
-        worker = threading.Thread(target=hold_blocked_input, name="RDPHostInputWatchdog", daemon=True)
-        _LOCK_RELEASE = release
-        _LOCK_THREAD = worker
-        worker.start()
-
-    if not ready.wait(timeout=3):
-        release.set()
-        return False
-    if not result["blocked"]:
-        release.set()
-        worker.join(timeout=1)
-        return False
-    with _LOCK:
-        if _LOCK_RELEASE is release:
-            _INPUT_LOCKED = True
-    return True
 
 def local_input_is_locked() -> bool:
-    with _LOCK:
-        return _INPUT_LOCKED
+    return privacy_input_is_locked()
 
 
 def perform_power_action(action: str) -> dict[str, Any]:
@@ -177,10 +113,32 @@ _PRIVACY_LOCK = threading.RLock()
 _PRIVACY_LOCK_RELEASE = None
 _PRIVACY_LOCK_THREAD = None
 _PRIVACY_LOCKED = False
+_PRIVACY_LOCK_TIMER = None
 
 
-def set_privacy_input_locked(enabled: bool, on_emergency_unlock=None) -> bool:
-    """Suppress physical input but allow injected remote control; Ctrl+Alt+Shift+U unlocks."""
+def _schedule_privacy_input_timeout(timeout_seconds):
+    global _PRIVACY_LOCK_TIMER
+    with _PRIVACY_LOCK:
+        previous = _PRIVACY_LOCK_TIMER
+        _PRIVACY_LOCK_TIMER = None
+    if previous is not None:
+        previous.cancel()
+    if timeout_seconds is None:
+        return
+    timeout = max(15, min(120, int(timeout_seconds)))
+    timer = threading.Timer(timeout, lambda: set_privacy_input_locked(False))
+    timer.daemon = True
+    with _PRIVACY_LOCK:
+        if not _PRIVACY_LOCKED:
+            return
+        _PRIVACY_LOCK_TIMER = timer
+    timer.start()
+
+
+def set_privacy_input_locked(
+    enabled: bool, on_emergency_unlock=None, timeout_seconds: int | None = None
+) -> bool:
+    """Suppress physical input but pass injected remote input; Ctrl+Alt+Shift+U unlocks."""
     global _PRIVACY_LOCK_RELEASE, _PRIVACY_LOCK_THREAD, _PRIVACY_LOCKED
     if os.name != "nt":
         return False
@@ -188,6 +146,9 @@ def set_privacy_input_locked(enabled: bool, on_emergency_unlock=None) -> bool:
     if not enabled:
         with _PRIVACY_LOCK:
             release, worker = _PRIVACY_LOCK_RELEASE, _PRIVACY_LOCK_THREAD
+            timer, _PRIVACY_LOCK_TIMER = _PRIVACY_LOCK_TIMER, None
+        if timer is not None:
+            timer.cancel()
         if release is None:
             return True
         release.set()
@@ -203,8 +164,11 @@ def set_privacy_input_locked(enabled: bool, on_emergency_unlock=None) -> bool:
 
     with _PRIVACY_LOCK:
         if _PRIVACY_LOCKED and _PRIVACY_LOCK_THREAD is not None and _PRIVACY_LOCK_THREAD.is_alive():
-            return True
-        ready = threading.Event()
+            already_locked = True
+        else:
+            already_locked = False
+        if not already_locked:
+            ready = threading.Event()
         release = threading.Event()
         result = {"installed": False, "error": None}
 
@@ -331,12 +295,20 @@ def set_privacy_input_locked(enabled: bool, on_emergency_unlock=None) -> bool:
                         _PRIVACY_LOCKED = False
                         _PRIVACY_LOCK_RELEASE = None
                         _PRIVACY_LOCK_THREAD = None
+                        timer, _PRIVACY_LOCK_TIMER = _PRIVACY_LOCK_TIMER, None
+                    else:
+                        timer = None
+                if timer is not None and timer is not threading.current_thread():
+                    timer.cancel()
 
-        worker = threading.Thread(target=hook_worker, name="RDPPrivacyInputFilter", daemon=True)
-        _PRIVACY_LOCK_RELEASE = release
-        _PRIVACY_LOCK_THREAD = worker
-        worker.start()
+            worker = threading.Thread(target=hook_worker, name="RDPPrivacyInputFilter", daemon=True)
+            _PRIVACY_LOCK_RELEASE = release
+            _PRIVACY_LOCK_THREAD = worker
+            worker.start()
 
+    if already_locked:
+        _schedule_privacy_input_timeout(timeout_seconds)
+        return True
     if not ready.wait(timeout=4):
         release.set()
         return False
@@ -347,6 +319,7 @@ def set_privacy_input_locked(enabled: bool, on_emergency_unlock=None) -> bool:
     with _PRIVACY_LOCK:
         if _PRIVACY_LOCK_RELEASE is release:
             _PRIVACY_LOCKED = True
+    _schedule_privacy_input_timeout(timeout_seconds)
     return True
 
 
