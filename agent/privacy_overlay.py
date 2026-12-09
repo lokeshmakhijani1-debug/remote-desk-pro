@@ -244,15 +244,14 @@ class PrivacyBanner:
         window.update_idletasks()
         window.deiconify()
         window.lift()
-        hwnd = self._top_level_hwnd(window)
+        hwnd = wintypes.HWND(self._top_level_hwnd(window))
         user32 = self._user32()
-        hwnd_value = wintypes.HWND(hwnd)
         try:
-            ex_style = user32.GetWindowLongW(hwnd_value, GWL_EXSTYLE)
-            user32.SetWindowLongW(hwnd_value, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE | WS_EX_LAYERED)
-            user32.SetLayeredWindowAttributes(hwnd_value, 0, 255, 0x0002)
+            ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE | WS_EX_LAYERED)
+            user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x0002)
             user32.SetWindowPos(
-                hwnd_value, wintypes.HWND(HWND_TOPMOST), left, top, width, height,
+                hwnd, wintypes.HWND(HWND_TOPMOST), left, top, width, height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
             )
             affinity_ok = bool(user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
