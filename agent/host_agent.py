@@ -975,10 +975,13 @@ async def run_once(args, stop_event=None):
                 set_privacy_input_locked(False)
             except Exception:
                 log.exception("Emergency privacy input unlock failed")
-            _set_privacy_screen_active(False)
             def stop_privacy_recording():
+                _set_privacy_screen_active(False)
                 asyncio.create_task(apply_recording_action("privacy_stop"))
-            agent_loop.call_soon_threadsafe(stop_privacy_recording)
+            try:
+                agent_loop.call_soon_threadsafe(stop_privacy_recording)
+            except RuntimeError:
+                log.exception("Could not schedule emergency privacy recording cleanup")
 
         recording_command_task = asyncio.create_task(consume_recording_commands())
         if stop_event is not None:
