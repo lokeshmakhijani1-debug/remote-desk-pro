@@ -54,3 +54,61 @@ def test_env10_self_reflection_uia_ocr_then_relative():
     result=resolve_target(step,(1920,1080),(100,100,900,700),uia_resolver=lambda anchor,bounds:None,ocr_resolver=lambda anchor:None)
     assert result['strategy']=='relative' and result['attempts']==['uia','ocr','relative']
     assert (result['x'],result['y'])==(300,400)
+
+
+def test_env11_dom_selector_resolves_before_ocr(monkeypatch):
+    import agent.adaptive_replay as adaptive
+    monkeypatch.setattr(adaptive,"_dom_anchor",lambda anchor:(840,360))
+    result=resolve_target({"x":0.1,"y":0.1,"anchor":{"dom":{"css":"#save"}}},(1920,1080),
+                          ocr_resolver=lambda anchor:(1,1))
+    assert result["strategy"]=="dom" and (result["x"],result["y"])==(840,360)
+    assert result["attempts"]==["dom"]
+
+
+def test_env12_template_fallback_reports_strategy(monkeypatch):
+    import agent.adaptive_replay as adaptive
+    monkeypatch.setattr(adaptive,"_template_anchor",lambda anchor:(120,240))
+    result=resolve_target({"x":0.1,"y":0.1,"anchor":{"template_path":"button.png"}},(1920,1080))
+    assert result["strategy"]=="template" and (result["x"],result["y"])==(120,240)
+
+
+def test_env13_screen_coordinates_respect_negative_or_secondary_monitor_origin():
+    result=resolve_target({"x":0.5,"y":0.5,"coordinate_mode":"screen"},(1920,1080),
+                          (0,0,1920,1080),monitor_bounds=(1920,0,3840,1080))
+    assert (result["x"],result["y"],result["strategy"])==(2880,540,"monitor-relative")
+
+
+def test_uia_path_capture_and_resolution_match_full_ancestor_chain():
+    from agent.adaptive_replay import _uia_path_for_control, _uia_path_matches
+
+    class Info:
+        def __init__(self, role, automation_id=""):
+            self.control_type = role
+            self.automation_id = automation_id
+
+    class Control:
+        def __init__(self, role, name="", automation_id="", parent=None):
+            self.element_info = Info(role, automation_id)
+            self._name = name
+            self._parent = parent
+        def window_text(self):
+            return self._name
+        def parent(self):
+            return self._parent
+
+    root = Control("Window", "Editor")
+    panel = Control("Pane", "Toolbar", parent=root)
+    button = Control("Button", "Save", "saveButton", parent=panel)
+    path = _uia_path_for_control(button)
+    assert [part["role"] for part in path] == ["Window", "Pane", "Button"]
+    assert path[-1]["automation_id"] == "saveButton"
+    assert _uia_path_matches(button, path)
+    assert not _uia_path_matches(Control("Button", "Cancel", "cancelButton", parent=panel), path)
+
+
+def test_tesseract_binary_fallback_is_resolved_when_installed():
+    from agent.adaptive_replay import _configure_tesseract
+    import pytesseract
+    configured = _configure_tesseract()
+    assert configured
+    assert pytesseract.pytesseract.tesseract_cmd == configured

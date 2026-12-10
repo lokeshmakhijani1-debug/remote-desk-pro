@@ -42,7 +42,8 @@ def test_low_data_screen_policy_uses_smaller_capture_and_lower_frame_rate():
     assert not policy.set_quality("ultra")
 
 
-def test_host_control_os_apis_have_safe_headless_fallbacks():
+def test_host_control_os_apis_have_safe_headless_fallbacks(monkeypatch):
+    monkeypatch.setattr(set_local_input_locked.__globals__['os'], 'name', 'posix')
     assert isinstance(enumerate_monitors(), list)
     assert perform_shortcut("not-allowlisted") is False
     assert set_local_input_locked(True) is False

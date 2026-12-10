@@ -139,3 +139,161 @@ def test_replay_releases_held_keys_when_cancelled(tmp_path, monkeypatch):
     assert result["cancelled"] is True
     key_down.assert_called_once_with("ctrl")
     fake.keyUp.assert_called_once_with("ctrl")
+
+
+def test_schema_v2_records_throttled_mouse_move_as_distinct_action(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(workflow_engine, "_active_context", lambda: {})
+    recorder=WorkflowRecorder(tmp_path)
+    recorder.set_enabled(True)
+    recorder._last_move=0
+    recorder.record_control({"event":"mouse_move","x":0.1,"y":0.2})
+    recorder._last_move=0
+    recorder.record_control({"event":"mouse_move","x":0.3,"y":0.4})
+    path=recorder.set_enabled(False)
+    data=json.loads(path.read_text(encoding="utf-8"))
+    assert data["schema_version"]==2
+    assert [s["action"] for s in data["steps"]]==["mouse_move","mouse_move"]
+    assert all(s["target"]["tier_order"]==["uia","dom","ocr","template","coords"] for s in data["steps"])
+    assert all("verification" in s for s in data["steps"])
+
+
+def test_text_recording_requires_explicit_opt_in_and_replay_opt_in(tmp_path, monkeypatch):
+    import json,sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    monkeypatch.setattr(workflow_engine,"_active_context",lambda:{})
+    monkeypatch.setattr(workflow_engine,"_focused_input_state",lambda:{"focused":True,"editable":True,"password":False})
+    private=WorkflowRecorder(tmp_path/"private")
+    private.set_enabled(True)
+    private.record_control({"event":"text_input","text":"private"})
+    assert private.set_enabled(False) is None
+    recorder=WorkflowRecorder(tmp_path/"optin",allow_text_recording=True)
+    recorder.set_enabled(True)
+    recorder.record_control({"event":"text_input","text":"hello world"})
+    path=recorder.set_enabled(False)
+    data=json.loads(path.read_text(encoding="utf-8"))
+    assert data["privacy"]["typed_text_recorded"] is True
+    fake=SimpleNamespace(FAILSAFE=True,KEYBOARD_KEYS=set(),size=lambda:(100,100),write=Mock())
+    monkeypatch.setitem(sys.modules,"pyautogui",fake)
+    monkeypatch.setattr(workflow_engine,"dismiss_known_popups",lambda *_:False)
+    disabled=WorkflowReplayEngine(tmp_path/"optin").replay(path)
+    assert disabled["executed"]==0 and any("disabled" in w for w in disabled["warnings"])
+    enabled=WorkflowReplayEngine(tmp_path/"optin").replay(path,allow_text_replay=True)
+    fake.write.assert_called_once_with("hello world",interval=0)
+
+
+def test_schema_v1_workflow_remains_readable(tmp_path):
+    import json
+    path=tmp_path/"legacy.json"
+    path.write_text(json.dumps({"schema_version":1,"coordinate_space":"normalized_0_to_1","steps":[{"action":"mouse_move","x":0.2,"y":0.3}]}),encoding="utf-8")
+    assert WorkflowReplayEngine(tmp_path).replay(path,dry_run=True)["dry_run"] is True
+
+
+def test_verification_failure_checkpoints_and_calls_human_hook(tmp_path,monkeypatch):
+    import json,sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    path=tmp_path/"verify.json"
+    path.write_text(json.dumps({"schema_version":2,"coordinate_space":"normalized_0_to_1","steps":[{"action":"mouse_down","x":0.5,"y":0.5,"verification":{"mode":"uia","anchor":{"name":"Save"},"timeout_seconds":0.01,"retry_timeout_seconds":0.01}}]}),encoding="utf-8")
+    fake=SimpleNamespace(FAILSAFE=True,KEYBOARD_KEYS=set(),size=lambda:(100,100),click=Mock())
+    monkeypatch.setitem(sys.modules,"pyautogui",fake)
+    monkeypatch.setattr(workflow_engine,"dismiss_known_popups",lambda *_:False)
+    monkeypatch.setattr(workflow_engine,"resolve_target",lambda *a,**k:{"x":50,"y":50,"strategy":"coords","attempts":[]})
+    monkeypatch.setattr(workflow_engine,"wait_for_anchor",lambda *a,**k:False)
+    calls=[]
+    result=WorkflowReplayEngine(tmp_path).replay(path,human_intervention_hook=lambda cp,msg:calls.append((cp,msg)))
+    assert result["executed"]==0
+    assert "paused" in result["warnings"][-1]
+    assert (tmp_path/"workflow_checkpoint.json").exists()
+    assert len(calls)==1
+
+
+def test_replay_mouse_move_and_zero_delta_scroll_use_pointer_path(tmp_path,monkeypatch):
+    import json,sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    path=tmp_path/"movement.json"
+    path.write_text(json.dumps({"schema_version":2,"coordinate_space":"normalized_0_to_1","steps":[
+        {"action":"mouse_move","x":0.1,"y":0.2,"delay_ms":0},
+        {"action":"mouse_scroll","x":0.3,"y":0.4,"delta_x":0,"delta_y":0,"delay_ms":0}
+    ]}),encoding="utf-8")
+    fake=SimpleNamespace(FAILSAFE=True,KEYBOARD_KEYS=set(),size=lambda:(100,100),moveTo=Mock(),scroll=Mock())
+    monkeypatch.setitem(sys.modules,"pyautogui",fake)
+    monkeypatch.setattr(workflow_engine,"resolve_target",lambda step,*a,**k:{"x":int(step["x"]*100),"y":int(step["y"]*100),"strategy":"coords","attempts":["coords"]})
+    monkeypatch.setattr(workflow_engine,"dismiss_known_popups",lambda *_:False)
+    result=WorkflowReplayEngine(tmp_path).replay(path)
+    assert result["executed"]==2
+    assert fake.moveTo.call_count==2
+    fake.scroll.assert_not_called()
+
+
+def test_schema_v2_replay_accepts_nested_target_only(tmp_path,monkeypatch):
+    import json,sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    path=tmp_path/"nested-target.json"
+    path.write_text(json.dumps({"schema_version":2,"coordinate_space":"normalized_0_to_1","steps":[
+        {"action":"mouse_move","target":{"x":0.4,"y":0.6,"tier_order":["uia","dom","ocr","template","coords"]}}
+    ]}),encoding="utf-8")
+    fake=SimpleNamespace(FAILSAFE=True,KEYBOARD_KEYS=set(),size=lambda:(100,100),moveTo=Mock())
+    monkeypatch.setitem(sys.modules,"pyautogui",fake)
+    monkeypatch.setattr(workflow_engine,"resolve_target",lambda step,*a,**k:{"x":40,"y":60,"strategy":"coords","attempts":[]})
+    result=WorkflowReplayEngine(tmp_path).replay(path)
+    assert result["executed"]==1
+    fake.moveTo.assert_called_once_with(40,60)
+
+
+def test_recorder_defaults_click_verification_to_uia_when_anchor_available(tmp_path, monkeypatch):
+    monkeypatch.setattr(workflow_engine, "_active_context", lambda: {})
+    anchor = {"name": "Save", "role": "Button", "automation_id": "saveButton",
+              "uia_path": [{"role": "Window", "name": "Editor"},
+                           {"role": "Button", "name": "Save", "automation_id": "saveButton"}]}
+    monkeypatch.setattr(workflow_engine, "_semantic_anchor_at", lambda *_: anchor)
+    recorder = WorkflowRecorder(tmp_path)
+    recorder.set_enabled(True)
+    recorder.record_control({"event": "mouse_down", "x": .5, "y": .5, "button": 0})
+    step = recorder._steps[0]
+    assert step["verification"]["mode"] == "uia"
+    assert step["verification"]["anchor"]["uia_path"] == anchor["uia_path"]
+
+
+def test_recorder_defaults_click_verification_to_screen_change_without_anchor(tmp_path, monkeypatch):
+    monkeypatch.setattr(workflow_engine, "_active_context", lambda: {})
+    monkeypatch.setattr(workflow_engine, "_semantic_anchor_at", lambda *_: {})
+    recorder = WorkflowRecorder(tmp_path)
+    recorder.set_enabled(True)
+    recorder.record_control({"event": "mouse_down", "x": .5, "y": .5, "button": 0})
+    verification = recorder._steps[0]["verification"]
+    assert verification["mode"] == "screen_changed"
+    assert len(verification["region"]) == 4
+
+
+def test_recorder_attaches_focused_uia_path_to_opt_in_text_input(tmp_path, monkeypatch):
+    monkeypatch.setattr(workflow_engine, "_active_context", lambda: {})
+    monkeypatch.setattr(workflow_engine, "_focused_input_state",
+                        lambda: {"focused": True, "editable": True, "password": False})
+    anchor = {"role": "Edit", "automation_id": "searchBox",
+              "uia_path": [{"role": "Window", "name": "Browser"},
+                           {"role": "Edit", "automation_id": "searchBox"}]}
+    monkeypatch.setattr(workflow_engine, "_focused_control_anchor", lambda: anchor)
+    recorder = WorkflowRecorder(tmp_path, allow_text_recording=True)
+    recorder.set_enabled(True)
+    recorder.record_control({"event": "text_input", "text": "search term"})
+    step = recorder._steps[0]
+    assert step["verification"]["mode"] == "uia"
+    assert step["anchor"]["uia_path"] == anchor["uia_path"]
+
+
+def test_recorder_verifies_non_modifier_keyboard_input_against_focused_control(tmp_path, monkeypatch):
+    monkeypatch.setattr(workflow_engine, "_active_context", lambda: {})
+    anchor = {"role": "Edit", "automation_id": "searchBox",
+              "uia_path": [{"role": "Window", "name": "Browser"},
+                           {"role": "Edit", "automation_id": "searchBox"}]}
+    monkeypatch.setattr(workflow_engine, "_focused_control_anchor", lambda: anchor)
+    recorder = WorkflowRecorder(tmp_path)
+    recorder.set_enabled(True)
+    recorder.record_control({"event": "key_down", "key": "enter"})
+    step = recorder._steps[0]
+    assert step["verification"]["mode"] == "uia"
+    assert step["target"]["anchor"]["uia_path"] == anchor["uia_path"]

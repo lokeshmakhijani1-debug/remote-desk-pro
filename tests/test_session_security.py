@@ -68,17 +68,12 @@ def test_privacy_banner_starts_and_stops_with_emergency_unlock_binding(monkeypat
 
     stopped = threading.Event()
     class FakeRoot:
-        def title(self, *_args): pass
-        def overrideredirect(self, *_args): pass
-        def attributes(self, *_args): pass
-        def configure(self, **_kwargs): pass
-        def winfo_screenwidth(self): return 1280
-        def winfo_screenheight(self): return 720
-        def geometry(self, *_args): pass
+        def withdraw(self): pass
         def bind_all(self, *_args): pass
-        def focus_force(self): pass
         def mainloop(self): stopped.wait(2)
-        def after(self, _delay, callback): callback()
+        def after(self, delay, callback):
+            if delay == 0:
+                callback()
         def destroy(self): stopped.set()
 
     class FakeWidget:
@@ -91,7 +86,12 @@ def test_privacy_banner_starts_and_stops_with_emergency_unlock_binding(monkeypat
     fake_tk.Frame = FakeWidget
     fake_tk.Label = FakeWidget
     monkeypatch.setattr(privacy_overlay.os, "name", "nt")
-    monkeypatch.setitem(sys.modules, "tkinter", fake_tk)
+    # privacy_overlay imports tkinter at module load; replacing sys.modules alone
+    # leaves the real Tcl interpreter bound to the background UI thread.
+    monkeypatch.setattr(privacy_overlay, "tk", fake_tk)
+    monkeypatch.setattr(privacy_overlay, "_monitor_rectangles", lambda: [(0, 0, 1280, 720)])
+    monkeypatch.setattr(PrivacyBanner, "_configure_window", lambda self, window, rect: 1001)
+    monkeypatch.setattr(PrivacyBanner, "_top_level_hwnd", lambda self, window: 1001)
 
     banner = PrivacyBanner()
     assert banner.start() is True
