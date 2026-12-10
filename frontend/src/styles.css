@@ -181,3 +181,33 @@ button:disabled { opacity: .62; }
 /* Mobile workspace shortcuts stay in the document flow and never depend on opening the sidebar drawer. */
 .mobile-workspace-nav{display:none}
 @media(max-width:680px){.mobile-workspace-nav{display:flex;align-items:center;gap:8px;width:100%;max-width:100%;padding:9px 12px;background:#fff;border-bottom:1px solid #e8edf4;overflow-x:auto;overscroll-behavior-x:contain;white-space:nowrap;scrollbar-width:thin;-webkit-overflow-scrolling:touch}.mobile-workspace-nav button{display:inline-flex;align-items:center;justify-content:center;gap:7px;flex:0 0 auto;min-height:38px;padding:8px 12px;border:1px solid #dfe6ef;border-radius:8px;background:#fff;color:#53637a;font-size:11px;font-weight:650;white-space:nowrap}.mobile-workspace-nav button.active{background:#e7f8f1;border-color:#b9dfd1;color:#087d65}.mobile-workspace-nav button:focus-visible{outline:3px solid #53b99b;outline-offset:2px}}
+
+
+/* MOBILE_DRAWER_SCROLL_FIX: keep the complete navigation reachable on touch screens. */
+@media (max-width: 900px) {
+  .sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    height: auto;
+    max-height: 100dvh;
+    min-height: 0;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    scrollbar-width: thin;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
+    box-sizing: border-box;
+  }
+  .sidebar .workspace-nav {
+    flex: 0 0 auto;
+    min-height: min-content;
+  }
+  .sidebar .side-bottom {
+    flex: 0 0 auto;
+    margin-top: auto;
+  }
+}
