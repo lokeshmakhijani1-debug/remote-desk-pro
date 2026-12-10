@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import logging
 import csv, io
 import json, os, re, sys, threading, time, uuid
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ except ModuleNotFoundError:
 
 _EMAIL=re.compile(r"(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}")
 MAX_STEPS=10_000
+log = logging.getLogger("remote-desk-agent.workflow")
 
 def workflow_directory()->Path:
     override=os.getenv("RDP_WORKFLOW_DIR")
@@ -262,6 +264,10 @@ class WorkflowReplayEngine:
         pyautogui.FAILSAFE=True
         width,height=pyautogui.size()
         warnings=[]; adaptations=[]; popup_events=0; executed=0; cancelled=False
+        coordinate_modes = sorted({str(step.get("coordinate_mode", "unspecified"))
+                                   for step in steps if isinstance(step, dict)})
+        log.info("workflow replay started workflow_id=%s steps=%s screen=%sx%s coordinate_modes=%s",
+                 workflow_id, len(steps), width, height, ",".join(coordinate_modes))
         pressed_keys=set()
         key_aliases={"control":"ctrl","escape":"esc","return":"enter","spacebar":"space","page_up":"pageup","page_down":"pagedown","windows":"win"}
         if csv_text is not None:
@@ -312,6 +318,8 @@ class WorkflowReplayEngine:
                         continue
                     step=self._substitute(raw_step,runtime_vars)
                     action=step.get("action")
+                    log.info("workflow step started workflow_id=%s run_id=%s batch=%s step=%s/%s action=%s",
+                             workflow_id, run_id, batch_index + 1, index + 1, len(steps), action)
                     context=step.get("context") if isinstance(step.get("context"),dict) else {}
                     process=str(context.get("process_name",""))[:100]
                     title=str(context.get("window_title",""))[:180]
@@ -408,7 +416,11 @@ class WorkflowReplayEngine:
                                 break
                             except Exception as exc:
                                 last_error=exc
+                                log.exception("workflow click attempt failed workflow_id=%s step=%s attempt=%s",
+                                              workflow_id, index + 1, attempt + 1)
                         if not success:
+                            log.warning("workflow step failed workflow_id=%s step=%s action=mouse_down reason=%s",
+                                        workflow_id, index + 1, str(last_error or "target unresolved")[:160])
                             warnings.append(f"Click failed at step {index+1}: {str(last_error or 'target unresolved')[:120]}")
                             continue
                     elif action=="paste_text":
@@ -425,6 +437,8 @@ class WorkflowReplayEngine:
                             finally:
                                 pyperclip.copy(previous)
                         except Exception as exc:
+                            log.exception("workflow clipboard paste failed workflow_id=%s step=%s",
+                                          workflow_id, index + 1)
                             warnings.append(f"Clipboard paste failed at step {index+1}: {str(exc)[:100]}");continue
                     elif action=="clear_input":
                         resolved=resolve_target(step,(width,height),bounds,uia_resolver=uia_resolver,ocr_resolver=ocr_resolver)
@@ -456,15 +470,24 @@ class WorkflowReplayEngine:
                     else:
                         warnings.append(f"Unsupported workflow action at step {index+1}: {str(action)[:40]}");continue
                     executed+=1
+                    log.info("workflow step completed workflow_id=%s run_id=%s batch=%s step=%s/%s action=%s",
+                             workflow_id, run_id, batch_index + 1, index + 1, len(steps), action)
                     last_completed_step_index=index
                     self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=index,variables=runtime_vars)
                 if cancelled:break
                 resume_step=-1
+        except Exception:
+            log.exception("workflow replay crashed workflow_id=%s run_id=%s", workflow_id, run_id)
+            raise
         finally:
             for key in tuple(pressed_keys):
                 try:pyautogui.keyUp(key)
-                except Exception:warnings.append(f"Unable to release replay key: {key}")
+                except Exception:
+                    log.exception("workflow key release failed workflow_id=%s key=%s", workflow_id, key)
+                    warnings.append(f"Unable to release replay key: {key}")
                 pressed_keys.discard(key)
+        log.info("workflow replay finished workflow_id=%s run_id=%s executed=%s/%s warnings=%s cancelled=%s",
+                 workflow_id, run_id, executed, len(steps), len(warnings), cancelled)
         return {"steps":len(steps),"executed":executed,"dry_run":False,"warnings":warnings,
                 "adaptations":adaptations,"popup_events_handled":popup_events,"cancelled":cancelled,
                 "workflow_id":workflow_id,"run_id":run_id,"checkpoint_path":str(cp),

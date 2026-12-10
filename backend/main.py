@@ -443,13 +443,22 @@ async def run_saved_workflow(workflow_id: int, data: WorkflowRunIn,
     workflow_row = db.scalar(select(SavedWorkflow).where(
         SavedWorkflow.id == workflow_id, SavedWorkflow.owner_id == user.id
     ))
-    device = db.scalar(select(Device).where(
-        Device.device_id == data.device_id, Device.owner_id == user.id
-    ))
-    if not workflow_row or not device:
-        raise HTTPException(404, "Workflow or owned host device not found")
-    if not hub.is_approved(device.device_id):
-        raise HTTPException(409, "The host must be online with an approved viewer session")
+    if workflow_row is None:
+        logger.warning("workflow replay denied: workflow not found workflow_id=%s user_id=%s",
+                       workflow_id, user.id)
+        raise HTTPException(404, "Saved workflow not found")
+    # Shared hosts are allowed only through this user's active, host-approved viewer session.
+    device = db.scalar(select(Device).where(Device.device_id == data.device_id))
+    if device is None:
+        logger.warning("workflow replay denied: device not found device_id=%s user_id=%s",
+                       data.device_id, user.id)
+        raise HTTPException(404, "Host device not found")
+    if not hub.is_viewer_approved(device.device_id, user.id):
+        logger.warning("workflow replay denied: no active approved viewer session device_id=%s user_id=%s",
+                       device.device_id, user.id)
+        raise HTTPException(403, "Your active session is not approved for this host")
+    if device.device_id not in hub.hosts:
+        raise HTTPException(409, "The Windows host is offline")
     host = hub.hosts.get(device.device_id)
     if host is None:
         raise HTTPException(409, "The Windows host is offline")
@@ -741,6 +750,15 @@ class Hub:
 
     def is_approved(self, device_id: str) -> bool:
         return device_id in self.approved
+
+    def is_viewer_approved(self, device_id: str, user_id: int) -> bool:
+        """Require this user's live registered viewer socket and host approval."""
+        if device_id not in self.approved:
+            return False
+        active = self.viewers.get(device_id, set())
+        owners = self.viewer_owners.get(device_id, {})
+        return any(socket in active and owner_id == user_id
+                   for socket, owner_id in owners.items())
 
 hub = Hub()
 MAX_CLIPBOARD_CHARS = 64 * 1024

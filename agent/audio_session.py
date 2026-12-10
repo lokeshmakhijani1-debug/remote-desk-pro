@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import queue
+import threading
 from fractions import Fraction
 from typing import Any
 
@@ -34,9 +35,16 @@ def audio_device_candidates(sounddevice_module: Any, direction: str, preferred_i
     except Exception:
         devices = []
     def usable(index):
-        return (isinstance(index, int) and not isinstance(index, bool)
+        if not (isinstance(index, int) and not isinstance(index, bool)
                 and 0 <= index < len(devices)
-                and int(devices[index].get(channel_key, 0) or 0) > 0)
+                and int(devices[index].get(channel_key, 0) or 0) > 0):
+            return False
+        if direction == "input":
+            name = str(devices[index].get("name", "")).casefold()
+            if any(marker in name for marker in ("stereo mix", "loopback", "what u hear",
+                                                  "wave out mix", "monitor of")):
+                return False
+        return True
     ordered = []
     try:
         defaults = sounddevice_module.default.device
@@ -48,7 +56,7 @@ def audio_device_candidates(sounddevice_module: Any, direction: str, preferred_i
     if usable(preferred_index) and preferred_index not in ordered:
         ordered.append(int(preferred_index))
     ordered.extend(i for i in range(len(devices)) if usable(i) and i not in ordered)
-    return ordered or [None]
+    return ordered or ([None] if direction != "input" or not devices else [])
 
 
 def resolve_audio_device(sounddevice_module: Any, preferred_index=None, direction: str = "input"):
@@ -133,16 +141,97 @@ else:
     _AIORTC_IMPORT_ERROR = None
 
 
+class HostAudioProcessor:
+    """Bounded NLMS AEC plus spectral noise suppression and smoothed AGC."""
+    def __init__(self, sample_rate=AUDIO_SAMPLE_RATE, frame_samples=AUDIO_FRAME_SAMPLES,
+                 echo_delay_ms=100, filter_taps=96):
+        import numpy as np
+        self._np = np
+        self._sample_rate = int(sample_rate)
+        self._delay_samples = max(0, int(self._sample_rate * echo_delay_ms / 1000))
+        self._render = np.zeros(self._sample_rate * 2, dtype=np.float32)
+        self._render_pos = 0
+        self._render_total = 0
+        self._lock = threading.Lock()
+        self._weights = np.zeros(filter_taps, dtype=np.float32)
+        self._history = np.zeros(filter_taps, dtype=np.float32)
+        self._mu = 0.12
+        self._noise_floor = np.full(frame_samples // 2 + 1, 0.002, dtype=np.float32)
+        self._agc_gain = 1.0
+
+    def push_render_reference(self, samples):
+        np = self._np
+        mono = np.asarray(samples, dtype=np.float32)
+        if mono.ndim > 1:
+            mono = np.mean(mono, axis=1)
+        mono = np.clip(mono.reshape(-1), -1.0, 1.0)
+        if not mono.size:
+            return
+        with self._lock:
+            size = len(self._render)
+            first = min(len(mono), size - self._render_pos)
+            self._render[self._render_pos:self._render_pos + first] = mono[:first]
+            remaining = len(mono) - first
+            if remaining:
+                self._render[:remaining] = mono[first:]
+            self._render_pos = (self._render_pos + len(mono)) % size
+            self._render_total += len(mono)
+
+    def _reference_frame(self, count):
+        np = self._np
+        with self._lock:
+            if self._render_total < self._delay_samples + count:
+                return np.zeros(count, dtype=np.float32)
+            end = (self._render_pos - self._delay_samples) % len(self._render)
+            start = (end - count) % len(self._render)
+            indexes = (start + np.arange(count)) % len(self._render)
+            return self._render[indexes].copy()
+
+    def process_capture(self, samples):
+        np = self._np
+        captured = np.asarray(samples, dtype=np.float32).reshape(-1)
+        if not captured.size:
+            return captured
+        reference = self._reference_frame(len(captured))
+        residual = np.empty_like(captured)
+        ref_rms = float(np.sqrt(np.mean(reference * reference) + 1e-12))
+        mic_rms = float(np.sqrt(np.mean(captured * captured) + 1e-12))
+        adapt = ref_rms > 0.002 and mic_rms < max(0.35, ref_rms * 5.0)
+        for index, sample in enumerate(captured):
+            self._history[1:] = self._history[:-1]
+            self._history[0] = reference[index]
+            estimate = float(np.dot(self._weights, self._history))
+            error = float(sample) - estimate
+            residual[index] = error
+            if adapt:
+                norm = float(np.dot(self._history, self._history)) + 1e-5
+                self._weights *= 0.999995
+                self._weights += (self._mu * error / norm) * self._history
+        spectrum = np.fft.rfft(residual)
+        magnitude = np.abs(spectrum)
+        frame_rms = float(np.sqrt(np.mean(residual * residual) + 1e-12))
+        if frame_rms < 0.035:
+            self._noise_floor = 0.96 * self._noise_floor + 0.04 * magnitude
+        gain = np.clip(1.0 - (1.35 * self._noise_floor) / (magnitude + 1e-6), 0.12, 1.0)
+        cleaned = np.fft.irfft(spectrum * gain, n=len(residual)).astype(np.float32)
+        level = float(np.sqrt(np.mean(cleaned * cleaned) + 1e-9))
+        target_gain = float(np.clip(0.12 / max(level, 0.008), 0.5, 4.0))
+        smoothing = 0.25 if target_gain < self._agc_gain else 0.06
+        self._agc_gain += smoothing * (target_gain - self._agc_gain)
+        return np.clip(cleaned * self._agc_gain, -1.0, 1.0).astype(np.float32)
+
+
 class HostMicrophoneTrack(MediaStreamTrack):
     """48 kHz mono microphone track; emits silence when no device is available."""
 
     kind = "audio"
 
-    def __init__(self, sounddevice_module: Any = None, device=None):
+    def __init__(self, sounddevice_module: Any = None, device=None, audio_processor=None):
         if MediaStreamTrack is not object:
             super().__init__()
         self.enabled = True
         self._sounddevice = sounddevice_module
+        self._audio_processor = audio_processor
         self._frames: queue.Queue[bytes] = queue.Queue(maxsize=12)
         self._stream = None
         self._pts = 0
@@ -184,7 +273,10 @@ class HostMicrophoneTrack(MediaStreamTrack):
             log.debug("Microphone callback status: %s", status)
         try:
             import numpy as np
-            pcm = (np.clip(np.asarray(indata, dtype=np.float32).reshape(-1), -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
+            captured = np.asarray(indata, dtype=np.float32).reshape(-1)
+            if self._audio_processor is not None:
+                captured = self._audio_processor.process_capture(captured)
+            pcm = (np.clip(captured, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
             try:
                 self._frames.put_nowait(pcm)
             except queue.Full:
@@ -249,6 +341,7 @@ class AudioSession:
         self._input_device = None
         self._output_device = None
         self._output_device_candidates = [None]
+        self._audio_processor = None
 
     def _prepare_audio_devices(self):
         if self._sounddevice is None:
@@ -257,6 +350,8 @@ class AudioSession:
         self._input_device = resolve_audio_device(self._sounddevice, direction="input")
         self._output_device_candidates = audio_device_candidates(self._sounddevice, "output")
         self._output_device = self._output_device_candidates[0]
+        log.info("Host audio devices selected input=%s output=%s (loopback inputs excluded)",
+                 self._input_device, self._output_device)
 
     async def accept_offer(self, sdp: dict):
         if RTCPeerConnection is None:
@@ -267,7 +362,7 @@ class AudioSession:
         except Exception as exc:
             log.warning("Audio device discovery unavailable; continuing with best-effort defaults: %s", exc)
         self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
-        self.microphone = HostMicrophoneTrack(self._sounddevice, self._input_device)
+        self.microphone = HostMicrophoneTrack(self._sounddevice, self._input_device, self._audio_processor)
         self.microphone.enabled = not self._muted
         self.pc.addTrack(self.microphone)
         configure_audio_codec_preferences(self.pc)
@@ -306,7 +401,7 @@ class AudioSession:
         except Exception as exc:
             log.warning("Audio device discovery unavailable; continuing with best-effort defaults: %s", exc)
         self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
-        self.microphone = HostMicrophoneTrack(self._sounddevice, self._input_device)
+        self.microphone = HostMicrophoneTrack(self._sounddevice, self._input_device, self._audio_processor)
         self.microphone.enabled = not self._muted
         self.pc.addTrack(self.microphone)
         configure_audio_codec_preferences(self.pc)
@@ -379,6 +474,8 @@ class AudioSession:
                 frame = await track.recv()
                 for output_frame in resampler.resample(frame):
                     samples = output_frame.to_ndarray().reshape(-1, AUDIO_OUTPUT_CHANNELS)
+                    # Feed the exact remote PCM sent to the speaker into the AEC render path.
+                    self._audio_processor.push_render_reference(samples)
                     await asyncio.to_thread(self._write_output, samples)
             except asyncio.CancelledError:
                 raise

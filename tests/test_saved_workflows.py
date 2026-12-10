@@ -114,6 +114,9 @@ def test_saved_workflow_run_dispatches_only_to_owner_approved_host(workflow_clie
         readonly_token = issue_token(str(readonly.id), readonly.role)
     monkeypatch.setitem(main.hub.hosts, device_id, fake_host)
     main.hub.approved.add(device_id)
+    fake_viewer = object()
+    main.hub.viewers[device_id] = {fake_viewer}
+    main.hub.viewer_owners[device_id] = {fake_viewer: owner_id}
     try:
         denied = client.post(f"/api/workflows/{workflow_id}/run",
                              headers={"Authorization": "Bearer " + other},
@@ -132,4 +135,18 @@ def test_saved_workflow_run_dispatches_only_to_owner_approved_host(workflow_clie
         assert fake_host.messages[0]["workflow"]["schema_version"] == 1
     finally:
         main.hub.approved.discard(device_id)
+        main.hub.viewers.pop(device_id, None)
+        main.hub.viewer_owners.pop(device_id, None)
         main.hub.hosts.pop(device_id, None)
+
+
+def test_hub_approval_is_bound_to_the_active_authenticated_viewer_socket():
+    hub = main.Hub()
+    viewer = object()
+    hub.approved.add("shared-host")
+    hub.viewers["shared-host"] = {viewer}
+    hub.viewer_owners["shared-host"] = {viewer: 41}
+    assert hub.is_viewer_approved("shared-host", 41)
+    assert not hub.is_viewer_approved("shared-host", 42)
+    hub.viewers["shared-host"].clear()
+    assert not hub.is_viewer_approved("shared-host", 41)

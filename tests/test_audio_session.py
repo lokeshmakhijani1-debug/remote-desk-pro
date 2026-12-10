@@ -3,7 +3,7 @@ import asyncio
 import sys
 import types
 
-from agent.audio_session import AudioSession, HostMicrophoneTrack, resolve_audio_device
+from agent.audio_session import AudioSession, HostMicrophoneTrack, HostAudioProcessor, audio_device_candidates, resolve_audio_device
 
 
 def test_microphone_falls_back_to_silence_without_an_audio_device(monkeypatch):
@@ -267,3 +267,31 @@ def test_audio_codec_preferences_keep_opus_and_g711_fallbacks():
         finally:
             await pc.close()
     asyncio.run(scenario())
+
+
+def test_audio_input_candidates_exclude_stereo_mix_and_loopback_by_default():
+    class FakeSoundDevice:
+        default = type("Default", (), {"device": (0, 2)})()
+        def query_devices(self):
+            return [
+                {"name": "Stereo Mix (Realtek)", "max_input_channels": 2},
+                {"name": "Realtek Microphone", "max_input_channels": 1},
+                {"name": "Virtual Loopback", "max_input_channels": 2},
+            ]
+    assert audio_device_candidates(FakeSoundDevice(), "input") == [1]
+
+
+def test_host_audio_processor_cancels_render_reference_echo():
+    import numpy as np
+    processor = HostAudioProcessor(echo_delay_ms=100)
+    samples = 960
+    time_axis = np.arange(samples, dtype=np.float32) / 48000
+    render = (0.2 * np.sin(2 * np.pi * 700 * time_axis)).astype(np.float32)
+    delay = np.zeros(4800, dtype=np.float32)
+    residual_levels = []
+    for _ in range(30):
+        processor.push_render_reference(render)
+        processor.push_render_reference(delay)
+        residual = processor.process_capture(render * 0.4)
+        residual_levels.append(float(np.sqrt(np.mean(residual * residual))))
+    assert residual_levels[-1] < residual_levels[0] * 0.05

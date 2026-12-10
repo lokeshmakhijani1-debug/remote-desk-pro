@@ -133,7 +133,7 @@ export default function App(){
    if(!dynamicIceServers.length)throw new Error("The server did not provide usable WebRTC ICE servers.");
    const updatedSession={...activeSession,ice_servers:dynamicIceServers};
    sessionRef.current=updatedSession;setSession(updatedSession);
-   const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{ideal:true},noiseSuppression:{ideal:true},autoGainControl:{ideal:true}},video:false});
+   const stream=await acquireProcessedAudioStream();
    localAudioRef.current=stream;
    audioCallWantedRef.current=true;
    const configuredIceServers=dynamicIceServers;
@@ -219,7 +219,7 @@ export default function App(){
    if(!dynamicIceServers.length)throw new Error("The server did not provide usable WebRTC ICE servers.");
    const updatedSession={...activeSession,ice_servers:dynamicIceServers};
    sessionRef.current=updatedSession;setSession(updatedSession);
-   const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{ideal:true},noiseSuppression:{ideal:true},autoGainControl:{ideal:true}},video:false});
+   const stream=await acquireProcessedAudioStream();
       localAudioRef.current=stream;audioCallWantedRef.current=true;
       const configuredIceServers=dynamicIceServers;
       const pc=new RTCPeerConnection({iceServers:configuredIceServers.length?configuredIceServers:[{urls:"stun:stun.l.google.com:19302"}],iceCandidatePoolSize:4,bundlePolicy:"max-bundle"});
@@ -463,11 +463,20 @@ export default function App(){
   try{await request("/api/workflows/"+id+"/unpublish",token,{});await loadSavedWorkflows();setWorkflowMessage("Workflow returned to private storage.");}
   catch(e){setWorkflowMessage(e instanceof Error?e.message:"Unpublishing failed");}
  }
+ async function acquireProcessedAudioStream():Promise<MediaStream>{
+  const stream=await navigator.mediaDevices.getUserMedia({
+   audio:{echoCancellation:{ideal:true},noiseSuppression:{ideal:true},autoGainControl:{ideal:true}},
+   video:false
+  });
+  const track=stream.getAudioTracks()[0];
+  if(track)console.info("Remote Desk Pro microphone processing",track.getSettings());
+  return stream;
+ }
  async function runSavedWorkflow(id:number){
   if(!token||!session||status!=="Connected (Live)"){setToast("Connect to an approved host before running a workflow.");return;}
   if(runningWorkflowId!==null)return;
-  setRunningWorkflowId(id);setToast("Sending workflow to the connected Windows hostâ€¦");
-  try{const result=await request<{detail:string}>("/api/workflows/"+id+"/run",token,{device_id:session.device_id});setToast(result.detail||"Workflow replay started on the host.");}
+  setRunningWorkflowId(id);setToast("Starting workflow replay on the connected Windows host...");
+  try{const result=await request<{detail:string}>("/api/workflows/"+id+"/run",token,{device_id:session.device_id});setToast("Workflow Replay Started: "+(result.detail||"The host accepted the replay request."));}
   catch(e){setToast(e instanceof Error?e.message:"Workflow could not be started on the host.");}
   finally{setRunningWorkflowId(null);}
  }

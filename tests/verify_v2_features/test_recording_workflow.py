@@ -121,6 +121,9 @@ def test_saved_workflow_run_dispatches_exact_ordered_steps(api_client, monkeypat
     host = FakeHost()
     monkeypatch.setitem(main.hub.hosts, device_id, host)
     main.hub.approved.add(device_id)
+    fake_viewer = object()
+    main.hub.viewers[device_id] = {fake_viewer}
+    main.hub.viewer_owners[device_id] = {fake_viewer: 1}
     try:
         response = client.post(f"/api/workflows/{workflow_id}/run", headers=headers, json={"device_id": device_id})
         assert response.status_code == 200
@@ -130,6 +133,8 @@ def test_saved_workflow_run_dispatches_exact_ordered_steps(api_client, monkeypat
         assert dispatched["workflow"]["steps"] == steps
     finally:
         main.hub.approved.discard(device_id)
+        main.hub.viewers.pop(device_id, None)
+        main.hub.viewer_owners.pop(device_id, None)
         main.hub.hosts.pop(device_id, None)
 
 

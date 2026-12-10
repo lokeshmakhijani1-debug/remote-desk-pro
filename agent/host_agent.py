@@ -1051,6 +1051,9 @@ async def run_once(args, stop_event=None):
                             raise ValueError("Saved workflow payload failed host validation")
                         replay_engine = WorkflowReplayEngine()
                         replay_engine.root.mkdir(parents=True, exist_ok=True)
+                        logging.getLogger("remote-desk-agent.workflow").info(
+                            "workflow replay accepted workflow_id=%s steps=%s coordinate_space=%s",
+                            workflow_id, len(steps), workflow.get("coordinate_space"))
                         target = replay_engine.root / ("workflow_remote_" + str(workflow_id) + ".json")
                         temporary = target.with_suffix(".json.tmp")
                         temporary.write_text(json.dumps(workflow, ensure_ascii=False), encoding="utf-8")
@@ -1081,6 +1084,8 @@ async def run_once(args, stop_event=None):
                                     if result.get("warnings"):
                                         detail += " (" + str(len(result["warnings"])) + " warnings)"
                                 except Exception as exc:
+                                    logging.getLogger("remote-desk-agent.workflow").exception(
+                                        "workflow replay failed workflow_id=%s run_id=%s", workflow_id, run_id)
                                     detail = "Workflow replay failed: " + str(exc)[:180]
                                 finally:
                                     if not locals().get("result", {}).get("cancelled", False):
@@ -1091,7 +1096,8 @@ async def run_once(args, stop_event=None):
                                 replay_engine, target, runtime_variables, runtime_batch_records, runtime_csv_data, runtime_run_id, runtime_resume))
                             await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "Saved workflow replay started on the host."}))
                     except Exception as exc:
-                        log.warning("Saved workflow replay request rejected: %s", exc)
+                        log.warning("Saved workflow replay request rejected workflow_id=%s: %s",
+                                    message.get("workflow_id"), exc, exc_info=True)
                         await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "Workflow replay failed: " + str(exc)[:160]}))
                 elif message.get("type") == "audio_call_offer" and streaming.is_set():
                     active_audio = audio_session is not None and audio_session.pc is not None and audio_session.pc.connectionState != "closed"
