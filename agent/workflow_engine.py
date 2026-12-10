@@ -120,7 +120,7 @@ class WorkflowRecorder:
             return None
     def record_control(self,message:dict[str,Any])->None:
         event=message.get("event")
-        if event not in {"mouse_down","key_down","key_up","mouse_scroll"}: return
+        if event not in {"mouse_down","mouse_move","mouse_up","key_down","key_up","mouse_scroll"}: return
         with self._lock:
             if not self._enabled or len(self._steps)>=MAX_STEPS: return
             now=time.monotonic()
@@ -129,7 +129,7 @@ class WorkflowRecorder:
                 self._steps.append({"action":"checkpoint","delay_ms":0,"context":context})
             step={"action":event,"delay_ms":min(30000,max(0,round((now-self._last)*1000))),"context":context}
             self._last=now
-            if event=="mouse_down":
+            if event in {"mouse_down","mouse_move","mouse_up"}:
                 x,y=message.get("x"),message.get("y")
                 if not isinstance(x,(int,float)) or not isinstance(y,(int,float)) or not(0<=float(x)<=1 and 0<=float(y)<=1): return
                 mode="screen"
@@ -140,6 +140,7 @@ class WorkflowRecorder:
                     if right>left and bottom>top and left<=px<=right and top<=py<=bottom:
                         x=(px-left)/(right-left); y=(py-top)/(bottom-top); mode="window"
                 step.update({"x":round(float(x),6),"y":round(float(y),6),"coordinate_mode":mode,"button":{0:"left",1:"middle",2:"right"}.get(message.get("button"),"left")})
+                if event=="mouse_move": step["duration_ms"]=max(0,min(5000,int(message.get("duration_ms",0) or 0)))
                 if self._screen["width"] and self._screen["height"]:
                     anchor=_semantic_anchor_at(round(float(message.get("x",0))*self._screen["width"]),
                                                round(float(message.get("y",0))*self._screen["height"]))
@@ -175,6 +176,56 @@ class WorkflowRecorder:
         payload={"schema_version":1,"created_at":datetime.now(timezone.utc).isoformat(),"coordinate_space":"normalized_0_to_1","recorded_screen":self._screen,"step_count":len(self._steps),"steps":self._steps,"name":"Untitled workflow","tags":[],"notes":"","is_public":False,"privacy":{"typed_text_recorded":False,"clipboard_recorded":False,"local_only":True}}
         temporary=target.with_suffix(".json.tmp"); temporary.write_text(json.dumps(payload,indent=2,ensure_ascii=False),encoding="utf-8")
         os.replace(temporary,target); self.last_saved=target; self._steps=[]; return target
+
+def _replay_state_snapshot() -> dict[str, Any]:
+    """Capture a privacy-safe screen fingerprint for post-action verification."""
+    import hashlib
+    parts=[]
+    try:
+        import pyautogui
+        image=pyautogui.screenshot().convert("RGB")
+        image.thumbnail((320,180))
+        image=image.resize((32,32))
+        parts.append(image.tobytes())
+    except Exception:
+        parts.append(b"")
+    return {"fingerprint":hashlib.sha256(b"\\0".join(parts)).hexdigest(),
+            "available":bool(parts and parts[0])}
+
+
+def _default_click_verifier(step: dict[str,Any], before: dict[str,Any], after: dict[str,Any]) -> bool:
+    expected=step.get("expected_state")
+    if isinstance(expected,str) and expected.strip():
+        try:
+            from pywinauto import Desktop
+            labels=[]
+            for window in Desktop(backend="uia").windows():
+                for control in window.descendants():
+                    try:
+                        if str(control.element_info.control_type or "").casefold() != "edit":
+                            labels.append(str(control.window_text() or ""))
+                    except Exception: continue
+            if expected.casefold() in " ".join(labels).casefold(): return True
+        except Exception: pass
+    if before.get("available") or after.get("available"):
+        return before.get("fingerprint") != after.get("fingerprint")
+    return True
+
+
+def _safe_extracted_buffer(value: Any) -> Any:
+    blocked=re.compile(r"(?i)(password|passwd|secret|token|otp|credential|api[_-]?key)")
+    def clean(item,depth=0):
+        if depth>8:return None
+        if isinstance(item,dict):return {str(k)[:80]:clean(v,depth+1) for k,v in list(item.items())[:500] if not blocked.search(str(k))}
+        if isinstance(item,list):return [clean(v,depth+1) for v in item[:1000]]
+        if isinstance(item,str):return item[:10000]
+        if isinstance(item,(int,float,bool)) or item is None:return item
+        return None
+    result=clean(value)
+    try:
+        if len(json.dumps(result,ensure_ascii=False).encode("utf-8"))>256000:return None
+    except Exception:return None
+    return result
 
 class WorkflowReplayEngine:
     def __init__(self,root:Path|None=None)->None:self.root=Path(root) if root else workflow_directory()
@@ -229,14 +280,17 @@ class WorkflowReplayEngine:
         return pattern.sub(replace,value)
 
     def _save_checkpoint(self, path:Path, *, workflow_id:Any, run_id:str,
-                         batch_index:int, step_index:int, variables:dict[str,Any])->None:
+                         batch_index:int, step_index:int, variables:dict[str,Any],
+                         row_cursor:int|None=None, extracted_buffer:Any=None)->None:
         path.parent.mkdir(parents=True,exist_ok=True)
         blocked=re.compile(r"(?i)(password|passwd|secret|token|otp|credential|api[_-]?key)")
         safe={str(k)[:80]:v for k,v in variables.items()
               if not blocked.search(str(k)) and isinstance(v,(str,int,float,bool,type(None)))}
         safe={k:(str(v)[:1000] if isinstance(v,str) else v) for k,v in safe.items()}
         payload={"workflow_id":workflow_id,"run_id":run_id,"batch_index":batch_index,
+                 "row_cursor":max(0,int(batch_index if row_cursor is None else row_cursor)),
                  "last_completed_step_index":step_index,"variables":safe,
+                 "extracted_buffer":_safe_extracted_buffer(extracted_buffer),
                  "updated_at":datetime.now(timezone.utc).isoformat()}
         temporary=path.with_suffix(path.suffix+".tmp")
         temporary.write_text(json.dumps(payload,ensure_ascii=False),encoding="utf-8")
@@ -248,7 +302,7 @@ class WorkflowReplayEngine:
                batch_records:list[dict[str,Any]]|None=None, csv_text:str|None=None, workflow_id:Any=None,
                run_id:str|None=None, checkpoint_path:Path|None=None, resume:bool=False,
                resume_event=None, status_callback=None, human_detector=None,
-               click_verifier=None)->dict[str,Any]:
+               click_verifier=None, row_cursor:int|None=None, extracted_buffer:Any=None, action_verifier=None)->dict[str,Any]:
         target=Path(path) if path else self.latest()
         if target is None or not target.is_file():
             raise FileNotFoundError("No saved workflow was found.")
@@ -269,6 +323,7 @@ class WorkflowReplayEngine:
         log.info("workflow replay started workflow_id=%s steps=%s screen=%sx%s coordinate_modes=%s",
                  workflow_id, len(steps), width, height, ",".join(coordinate_modes))
         pressed_keys=set()
+        execution_history=[]
         key_aliases={"control":"ctrl","escape":"esc","return":"enter","spacebar":"space","page_up":"pageup","page_down":"pagedown","windows":"win"}
         if csv_text is not None:
             if batch_records:
@@ -288,22 +343,23 @@ class WorkflowReplayEngine:
             records=batch_records if isinstance(batch_records,list) and batch_records else [variables or {}]
         if len(records)>1000 or any(not isinstance(row,dict) for row in records):
             raise ValueError("Batch input must contain at most 1000 object records.")
-        run_id=re.sub(r"[^A-Za-z0-9_-]", "", str(run_id or uuid.uuid4().hex))[:80] or uuid.uuid4().hex
+        requested_run_id=run_id
         workflow_id=workflow_id if workflow_id is not None else data.get("workflow_id",target.stem)
         safe_workflow_id=re.sub(r"[^A-Za-z0-9_-]", "", str(workflow_id))[:80] or "workflow"
-        cp=Path(checkpoint_path) if checkpoint_path else self.root/"checkpoints"/(safe_workflow_id+"_"+run_id+".json")
+        cp=Path(checkpoint_path) if checkpoint_path else self.root/"checkpoints"/(safe_workflow_id+".json" if not requested_run_id else safe_workflow_id+"_"+re.sub(r"[^A-Za-z0-9_-]", "", str(requested_run_id))[:80]+".json")
+        saved=json.loads(cp.read_text(encoding="utf-8")) if resume and cp.is_file() else {}
+        run_id=str(saved.get("run_id")) if requested_run_id is None and resume and saved.get("run_id") else re.sub(r"[^A-Za-z0-9_-]", "", str(requested_run_id or uuid.uuid4().hex))[:80] or uuid.uuid4().hex
         resume_batch=0; resume_step=-1; last_completed_step_index=-1; checkpoint_variables={}
-        if resume and cp.is_file():
-            saved=json.loads(cp.read_text(encoding="utf-8"))
-            if saved.get("workflow_id")==workflow_id and saved.get("run_id")==run_id:
-                resume_batch=max(0,int(saved.get("batch_index",0)))
-                resume_step=int(saved.get("last_completed_step_index",-1))
-                last_completed_step_index=resume_step
-                if isinstance(saved.get("variables"),dict):
-                    checkpoint_variables=saved["variables"]
+        restored_buffer=extracted_buffer
+        if resume and saved.get("workflow_id")==workflow_id and (requested_run_id is None or saved.get("run_id")==run_id):
+            resume_batch=max(0,int(saved.get("row_cursor",saved.get("batch_index",0))))
+            resume_step=int(saved.get("last_completed_step_index",-1)); last_completed_step_index=resume_step
+            if isinstance(saved.get("variables"),dict): checkpoint_variables=saved["variables"]
+            if restored_buffer is None: restored_buffer=saved.get("extracted_buffer")
+        current_row_cursor=resume_batch if row_cursor is None else max(resume_batch if resume else 0,int(row_cursor))
         try:
             for batch_index,row in enumerate(records):
-                if batch_index<resume_batch: continue
+                if batch_index<current_row_cursor: continue
                 runtime_vars=dict(checkpoint_variables)
                 runtime_vars.update(variables or {})
                 runtime_vars.update(row)
@@ -370,8 +426,9 @@ class WorkflowReplayEngine:
                     if action=="checkpoint":
                         executed+=1
                         last_completed_step_index=index
-                        self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=index,variables=runtime_vars)
+                        self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=index,variables=runtime_vars,row_cursor=batch_index,extracted_buffer=restored_buffer)
                         continue
+                    semantic_before=_replay_state_snapshot() if action!="mouse_down" else None
                     if action=="mouse_down":
                         button=step.get("button","left")
                         if button not in {"left","middle","right"}:
@@ -385,19 +442,18 @@ class WorkflowReplayEngine:
                         if anchor.get("text"):tiers.append("ocr")
                         if anchor.get("template_png"):tiers.append("template")
                         if not tiers:tiers=["relative"]
-                        selected_tiers=tiers[:2]
-                        final_tier="template" if anchor.get("template_png") and "template" not in selected_tiers else "relative"
-                        if final_tier not in selected_tiers:selected_tiers.append(final_tier)
+                        selected_tiers=[]
+                        if anchor.get("name") or anchor.get("role"): selected_tiers.append("uia")
+                        if anchor.get("text"): selected_tiers.append("ocr")
+                        if anchor.get("template_png"): selected_tiers.append("template")
+                        if anchor or step.get("intent"): selected_tiers.append("vision")
+                        selected_tiers.append("relative")
                         success=False; last_error=None; attempts_used=[]
                         for attempt,strategy in enumerate(selected_tiers):
                             if cancel_event is not None and cancel_event.is_set():cancelled=True;break
                             if attempt:
                                 time.sleep(min(0.25*(2**(attempt-1)),1.0))
                             resolved=resolve_target(step,(width,height),bounds,uia_resolver=uia_resolver,ocr_resolver=ocr_resolver,strategy=strategy)
-                            if resolved.get("strategy") == "unresolved" and strategy == "template":
-                                # A missing optional icon patch falls back to the original relative-coordinate tier.
-                                resolved=resolve_target(step,(width,height),bounds,uia_resolver=uia_resolver,
-                                                        ocr_resolver=ocr_resolver,strategy="relative")
                             if (resolved.get("strategy") == "unresolved"
                                     or not isinstance(resolved.get("x"), int)
                                     or not isinstance(resolved.get("y"), int)):
@@ -408,11 +464,18 @@ class WorkflowReplayEngine:
                             elif reported_attempts:
                                 attempts_used.append(str(reported_attempts))
                             try:
+                                before_state=_replay_state_snapshot()
                                 pyautogui.click(resolved["x"],resolved["y"],button=button)
-                                if click_verifier is not None and not click_verifier(step,resolved):
-                                    raise RuntimeError("Click response was not verified")
+                                time.sleep(max(0.08,min(1.0,float(step.get("verify_delay_seconds",0.2)))))
+                                after_state=_replay_state_snapshot()
+                                verified=(click_verifier(step,resolved) if click_verifier is not None
+                                          else _default_click_verifier(step,before_state,after_state))
+                                if not verified:
+                                    raise RuntimeError("Post-action screen/UIA state verification failed")
                                 success=True
                                 adaptations.append({"step":index+1,"strategy":resolved["strategy"],"attempts":attempts_used,"retry":attempt})
+                                execution_history.append({"step":index+1,"action":action,"strategy":resolved["strategy"],"outcome":"verified"})
+                                execution_history=execution_history[-12:]
                                 break
                             except Exception as exc:
                                 last_error=exc
@@ -455,6 +518,22 @@ class WorkflowReplayEngine:
                         if action=="key_down":
                             if key not in pressed_keys:pyautogui.keyDown(key);pressed_keys.add(key)
                         elif key in pressed_keys:pyautogui.keyUp(key);pressed_keys.discard(key)
+                    elif action in {"drag","mouse_drag"}:
+                        vals=(step.get("start_x",step.get("x",0)),step.get("start_y",step.get("y",0)),step.get("end_x"),step.get("end_y"))
+                        if not all(isinstance(v,(int,float)) and math.isfinite(float(v)) for v in vals):
+                            warnings.append(f"Invalid drag coordinates at step {index+1}");continue
+                        sx,sy=round(max(0,min(1,float(vals[0])))*(width-1)),round(max(0,min(1,float(vals[1])))*(height-1))
+                        ex,ey=round(max(0,min(1,float(vals[2])))*(width-1)),round(max(0,min(1,float(vals[3])))*(height-1))
+                        pyautogui.moveTo(sx,sy)
+                        pyautogui.dragTo(ex,ey,duration=max(0.0,min(5.0,float(step.get("duration_ms",300))/1000)),button=step.get("button","left"))
+                    elif action in {"hotkey","key_combo"}:
+                        combo=step.get("keys",step.get("key")); combo=[combo] if isinstance(combo,str) else combo
+                        if not isinstance(combo,list) or not combo or len(combo)>8:
+                            warnings.append(f"Invalid key combination at step {index+1}");continue
+                        keys=[key_aliases.get(str(k).casefold(),str(k).casefold()) for k in combo]
+                        if any(not k or (len(k)!=1 and k not in set(getattr(pyautogui,"KEYBOARD_KEYS",()))) for k in keys):
+                            warnings.append(f"Unsupported key combination at step {index+1}");continue
+                        pyautogui.hotkey(*keys)
                     elif action=="mouse_scroll":
                         if "x" in step and "y" in step:
                             resolved=resolve_target(step,(width,height),bounds,uia_resolver=uia_resolver,ocr_resolver=ocr_resolver)
@@ -469,13 +548,24 @@ class WorkflowReplayEngine:
                             ctypes.windll.user32.mouse_event(0x01000,0,0,ctypes.c_ulong(int(dx)).value,0)
                     else:
                         warnings.append(f"Unsupported workflow action at step {index+1}: {str(action)[:40]}");continue
+                    if semantic_before is not None:
+                        time.sleep(max(0.05,min(1.0,float(step.get("verify_delay_seconds",0.15)))))
+                        after_state=_replay_state_snapshot()
+                        try: verified=bool((action_verifier or _default_click_verifier)(step,semantic_before,after_state))
+                        except Exception: verified=False
+                        if not verified: warnings.append(f"Post-action verification failed at step {index+1} ({action})")
+                        execution_history.append({"step":index+1,"action":str(action)[:32],"outcome":"verified" if verified else "verification_failed"})
                     executed+=1
+                    if action=="mouse_down": execution_history.append({"step":index+1,"action":str(action)[:32],"outcome":"verified"})
+                    execution_history=execution_history[-12:]
                     log.info("workflow step completed workflow_id=%s run_id=%s batch=%s step=%s/%s action=%s",
                              workflow_id, run_id, batch_index + 1, index + 1, len(steps), action)
                     last_completed_step_index=index
-                    self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=index,variables=runtime_vars)
+                    self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=index,variables=runtime_vars,row_cursor=batch_index,extracted_buffer=restored_buffer)
                 if cancelled:break
+                current_row_cursor=batch_index+1
                 resume_step=-1
+                self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=-1,variables=runtime_vars,row_cursor=current_row_cursor,extracted_buffer=restored_buffer)
         except Exception:
             log.exception("workflow replay crashed workflow_id=%s run_id=%s", workflow_id, run_id)
             raise
@@ -491,7 +581,8 @@ class WorkflowReplayEngine:
         return {"steps":len(steps),"executed":executed,"dry_run":False,"warnings":warnings,
                 "adaptations":adaptations,"popup_events_handled":popup_events,"cancelled":cancelled,
                 "workflow_id":workflow_id,"run_id":run_id,"checkpoint_path":str(cp),
-                "last_completed_step_index":last_completed_step_index}
+                "last_completed_step_index":last_completed_step_index,
+                "row_cursor":current_row_cursor,"extracted_buffer":restored_buffer}
 
 
 def annotate_workflow(path: Path, name: str, tags: list[str] | None = None, notes: str = "") -> Path:

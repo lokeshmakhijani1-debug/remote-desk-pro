@@ -243,7 +243,7 @@ def set_workflow_recording_requested(enabled: bool):
 def _sync_workflow_recording_state():
     if _WORKFLOW_RECORDER is not None:
         try:
-            _WORKFLOW_RECORDER.set_enabled(bool(_WORKFLOW_RECORD_REQUESTED and _PRIVACY_SCREEN_ACTIVE))
+            _WORKFLOW_RECORDER.set_enabled(bool(_WORKFLOW_RECORD_REQUESTED))
         except Exception:
             log.exception("Semantic workflow recorder state update failed")
 
@@ -816,7 +816,9 @@ async def run_once(args, stop_event=None):
         recording_timer_task = None
         recording_reason = None
 
-        async def apply_recording_action(action: str, settings: dict | None = None):
+        recording_action_lock = asyncio.Lock()
+
+        async def _apply_recording_action(action: str, settings: dict | None = None):
             nonlocal recorder, recording_timer_task, recording_reason
             global _ACTIVE_SESSION_RECORDER
             if action in ("stop", "privacy_stop"):
@@ -832,6 +834,19 @@ async def run_once(args, stop_event=None):
                     await asyncio.to_thread(current.stop)
                     if _ACTIVE_SESSION_RECORDER is current:
                         _ACTIVE_SESSION_RECORDER = None
+                    # Finalized mobile MP4 + event sidecar now automatically becomes a local workflow.
+                    try:
+                        try:
+                            from agent.workflow_engine import convert_session_recording_to_workflow
+                        except ModuleNotFoundError:
+                            from workflow_engine import convert_session_recording_to_workflow
+                        generated = await asyncio.to_thread(convert_session_recording_to_workflow, current.path.name)
+                        if _WORKFLOW_RECORDER is not None:
+                            _WORKFLOW_RECORDER.last_saved = generated
+                        log.info("Session recording converted to workflow path=%s", generated.name)
+                        await ws.send(json.dumps({"type":"workflow_replay_status","status":"recording_converted","detail":"Recording automatically converted to a local workflow: "+generated.name}))
+                    except Exception:
+                        log.exception("Automatic recording-to-workflow conversion failed file=%s", current.path.name)
                     await ws.send(json.dumps({"type": "recording_status", "active": False, "reason": None,
                                               "detail": "Privacy security recording finalized locally." if previous_reason == "privacy" else "Recording saved locally."}))
                 elif recorder is not None and recorder.is_alive:
@@ -875,6 +890,16 @@ async def run_once(args, stop_event=None):
 
             recording_timer_task = asyncio.create_task(auto_stop(candidate))
 
+        async def apply_recording_action(action: str, settings: dict | None = None):
+            # Serialize relay and privacy-triggered start/stop requests.
+            async with recording_action_lock:
+                log.info("Recording command received action=%s source=relay", action)
+                try:
+                    await _apply_recording_action(action, settings)
+                except Exception:
+                    log.exception("Recording command failed action=%s", action)
+                    raise
+
         async def consume_recording_commands():
             while True:
                 try:
@@ -887,6 +912,7 @@ async def run_once(args, stop_event=None):
         if stop_event is not None:
             async def close_on_stop():
                 await asyncio.to_thread(stop_event.wait)
+                log.warning("Host stop event received; desktop application requested agent shutdown")
                 try:
                     await ws.send(json.dumps({"type":"host_disconnected"}))
                 except Exception:

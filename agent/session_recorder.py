@@ -182,7 +182,9 @@ class SessionRecorder:
 
     def start(self) -> None:
         if self.is_alive:
+            log.info("Session recorder start ignored; recorder already alive file=%s", self.path.name)
             return
+        log.info("Session recorder startup requested file=%s fps=%s max_duration=%s", self.path.name, self.fps, self.max_duration_seconds)
         cleanup_recordings(self.folder, self.retention_count, self.max_storage_mb)
         self._thread = threading.Thread(target=self._record, name="rdp-session-recorder", daemon=True)
         self._thread.start()
@@ -334,6 +336,7 @@ class SessionRecorder:
                     writer = imageio_ffmpeg.write_frames(str(self.path), (width, height), fps=self.fps,
                         codec="mpeg4", pix_fmt_in="rgb24", pix_fmt_out="yuv420p", macro_block_size=2)
                 writer.send(None)
+                log.info("Session recorder capture initialized file=%s size=%sx%s fps=%s", self.path.name, width, height, self.fps)
                 self.started_monotonic = time.monotonic()
                 self._audit("session_started", started_at=datetime.now(timezone.utc).isoformat(),
                             max_duration_seconds=self.max_duration_seconds)
@@ -371,7 +374,7 @@ class SessionRecorder:
             cleanup_recordings(self.folder, self.retention_count, self.max_storage_mb)
         except BaseException as exc:
             self._error = exc
-            log.exception("Background session recording failed")
+            log.exception("Background session recording failed file=%s", self.path.name)
             self._started.set()
             if writer is not None:
                 try:

@@ -299,11 +299,92 @@ def test_template_miss_falls_back_to_relative_coordinates(tmp_path, monkeypatch)
     strategies = []
     def resolve(_step, _size, _bounds, *, strategy, **_kwargs):
         strategies.append(strategy)
-        if strategy in {"uia", "ocr", "template"}:
+        if strategy in {"uia", "ocr", "template", "vision"}:
             return {"x": 0, "y": 0, "strategy": "unresolved", "attempts": []}
         return {"x": 250, "y": 600, "strategy": "relative", "attempts": ["relative"]}
     monkeypatch.setattr(workflow_engine, "resolve_target", resolve)
     result = WorkflowReplayEngine(tmp_path).replay(path, run_id="template-miss")
-    assert strategies == ["uia", "ocr", "template", "relative"]
+    assert strategies == ["uia", "ocr", "template", "vision", "relative"]
     fake.click.assert_called_once_with(250, 600, button="left")
+    assert result["executed"] == 1
+
+def test_resumable_row_cursor_and_extracted_buffer_restore_across_runs(tmp_path, monkeypatch):
+    fake = _fake_pyautogui(monkeypatch)
+    clipboard = {"value": ""}
+    pasted = []
+    cancel = threading.Event()
+    def hotkey(*_):
+        pasted.append(clipboard["value"])
+        if len(pasted) == 1:
+            cancel.set()
+    fake.hotkey.side_effect = hotkey
+    pyperclip = SimpleNamespace(paste=lambda: clipboard["value"],
+                                copy=lambda value: clipboard.update(value=str(value)))
+    monkeypatch.setitem(__import__("sys").modules, "pyperclip", pyperclip)
+    path = _workflow(tmp_path, [{"action": "paste_text", "text": "{{candidate}}"}])
+    engine = WorkflowReplayEngine(tmp_path)
+    rows = [{"candidate": "A"}, {"candidate": "B"}, {"candidate": "C"}]
+    first = engine.replay(path, workflow_id="persistent-rows", batch_records=rows,
+                          extracted_buffer={"items": ["saved", "buffer"]}, cancel_event=cancel)
+    assert first["cancelled"] is True and first["row_cursor"] == 1
+    checkpoint = json.loads(__import__("pathlib").Path(first["checkpoint_path"]).read_text())
+    assert checkpoint["row_cursor"] == 1
+    assert checkpoint["extracted_buffer"] == {"items": ["saved", "buffer"]}
+    cancel.clear()
+    second = engine.replay(path, workflow_id="persistent-rows", batch_records=rows,
+                           resume=True, cancel_event=cancel)
+    assert pasted == ["A", "B", "C"]
+    assert second["row_cursor"] == 3
+    assert second["extracted_buffer"] == {"items": ["saved", "buffer"]}
+
+
+def test_extracted_buffer_checkpoint_redacts_sensitive_keys(tmp_path):
+    engine = WorkflowReplayEngine(tmp_path)
+    checkpoint = tmp_path / "checkpoint.json"
+    engine._save_checkpoint(checkpoint, workflow_id="safe", run_id="safe-run",
+                            batch_index=0, step_index=1, variables={},
+                            extracted_buffer={"rows": [{"name": "A", "api_token": "do-not-save"}]})
+    saved = json.loads(checkpoint.read_text())
+    assert saved["extracted_buffer"] == {"rows": [{"name": "A"}]}
+
+
+def test_semantic_actions_are_dispatched_and_verified(tmp_path, monkeypatch):
+    fake = _fake_pyautogui(monkeypatch, dragTo=Mock())
+    clipboard = {"value": ""}
+    pyperclip = SimpleNamespace(paste=lambda: clipboard["value"],
+                                copy=lambda value: clipboard.update(value=str(value)))
+    monkeypatch.setitem(__import__("sys").modules, "pyperclip", pyperclip)
+    path = _workflow(tmp_path, [
+        {"action": "paste_text", "text": "typed"},
+        {"action": "hotkey", "keys": ["ctrl", "tab"]},
+        {"action": "drag", "x": 0.1, "y": 0.2, "end_x": 0.8, "end_y": 0.9},
+        {"action": "mouse_scroll", "delta_y": 120},
+    ])
+    verified = []
+    result = WorkflowReplayEngine(tmp_path).replay(
+        path, action_verifier=lambda step, before, after: verified.append(step["action"]) or True
+    )
+    assert result["executed"] == 4
+    assert verified == ["paste_text", "hotkey", "drag", "mouse_scroll"]
+    fake.hotkey.assert_any_call("ctrl", "tab")
+    fake.dragTo.assert_called_once()
+    fake.scroll.assert_called_once_with(1)
+
+
+def test_click_verification_failure_self_heals_using_next_strategy(tmp_path, monkeypatch):
+    fake = _fake_pyautogui(monkeypatch)
+    path = _workflow(tmp_path, [{"action": "mouse_down", "x": 0.2, "y": 0.3,
+                                "anchor": {"name": "Save", "role": "Button", "text": "Save"}}])
+    monkeypatch.setattr(workflow_engine, "wait_for_target_stability", lambda *_a, **_k: True)
+    strategies = []
+    def resolve(_step, _size, _bounds, *, strategy, **_kwargs):
+        strategies.append(strategy)
+        return {"x": 20, "y": 30, "strategy": strategy, "attempts": [strategy]}
+    monkeypatch.setattr(workflow_engine, "resolve_target", resolve)
+    checks = iter([False, True])
+    result = WorkflowReplayEngine(tmp_path).replay(
+        path, click_verifier=lambda _step, _resolved: next(checks), run_id="verify-heal"
+    )
+    assert strategies[:2] == ["uia", "ocr"]
+    assert fake.click.call_count == 2
     assert result["executed"] == 1

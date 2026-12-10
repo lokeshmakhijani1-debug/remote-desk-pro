@@ -1,3 +1,5 @@
+import agent.adaptive_replay as adaptive
+import agent.adaptive_replay as adaptive
 from agent.adaptive_replay import resolve_target, wait_until, dismiss_known_popups, clear_input_and_verify
 
 def test_env01_resolution_and_dpi_scaling():
@@ -52,5 +54,45 @@ def test_env09_prefilled_input_ctrl_a_focus_verification():
 def test_env10_self_reflection_uia_ocr_then_relative():
     step={'x':0.25,'y':0.5,'anchor':{'name':'Save','role':'Button','text':'Save changes'}}
     result=resolve_target(step,(1920,1080),(100,100,900,700),uia_resolver=lambda anchor,bounds:None,ocr_resolver=lambda anchor:None)
-    assert result['strategy']=='relative' and result['attempts']==['uia','ocr','relative']
+    assert result['strategy']=='relative' and result['attempts']==['uia','ocr','vision','relative']
     assert (result['x'],result['y'])==(300,400)
+
+
+def test_resolve_target_uses_exact_uia_ocr_template_vision_coordinate_order(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    calls = []
+    monkeypatch.setattr(adaptive, "_uia_anchor", lambda *_: calls.append("uia") or None)
+    monkeypatch.setattr(adaptive, "_ocr_anchor", lambda *_: calls.append("ocr") or None)
+    monkeypatch.setattr(adaptive, "_template_anchor", lambda *_: calls.append("template") or None)
+    class Vision:
+        def resolve_target(self, _intent):
+            calls.append("vision")
+            return {"found": False}
+    monkeypatch.setitem(sys.modules, "agent.llm_provider", SimpleNamespace(VisionProvider=Vision))
+    result = adaptive.resolve_target({
+        "x": 0.25, "y": 0.5, "intent": "Open settings",
+        "anchor": {"name": "Settings", "role": "Button", "text": "Settings", "template_png": "AA=="},
+    }, (100, 100))
+    assert calls == ["uia", "ocr", "template", "vision"]
+    assert result["strategy"] == "normalized"
+
+
+def test_resolve_target_skips_vision_when_template_succeeds(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    calls = []
+    monkeypatch.setattr(adaptive, "_uia_anchor", lambda *_: calls.append("uia") or None)
+    monkeypatch.setattr(adaptive, "_ocr_anchor", lambda *_: calls.append("ocr") or None)
+    monkeypatch.setattr(adaptive, "_template_anchor", lambda *_: calls.append("template") or (40, 50))
+    class Vision:
+        def resolve_target(self, _intent):
+            calls.append("vision")
+            return {"found": False}
+    monkeypatch.setitem(sys.modules, "agent.llm_provider", SimpleNamespace(VisionProvider=Vision))
+    result = adaptive.resolve_target({
+        "x": 0.25, "y": 0.5, "intent": "Open settings",
+        "anchor": {"name": "Settings", "role": "Button", "text": "Settings", "template_png": "AA=="},
+    }, (100, 100))
+    assert result["strategy"] == "template"
+    assert calls == ["uia", "ocr", "template"]

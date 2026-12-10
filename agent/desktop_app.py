@@ -369,7 +369,7 @@ class DesktopApp:
         except ModuleNotFoundError:
             from agent import host_agent
         host_agent.set_workflow_recording_requested(enabled)
-        self.status_var.set("Action recording is armed; it records only while the privacy screen is active." if enabled else "Semantic action recording disabled.")
+        self.status_var.set("Action recording is active; semantic actions are recorded locally while enabled." if enabled else "Semantic action recording disabled.")
 
     def _poll_workflow_save(self):
         try:
@@ -497,6 +497,7 @@ class DesktopApp:
 
     def close(self):
         if self.running:
+            logger.warning("Agent shutdown requested by DesktopApp.close (window close)")
             self.stop_event.set()
             self.running = False
         self._set_system_awake(False)
@@ -507,6 +508,7 @@ class DesktopApp:
 
     def _show_login(self):
         if self.running:
+            logger.warning("Agent shutdown requested by DesktopApp._show_login (account switch/login)")
             self.stop_event.set()
             self.running = False
         dialog = tk.Toplevel(self.root)
@@ -603,6 +605,7 @@ class DesktopApp:
 
     def disconnect(self):
         if self.running:
+            logger.warning("Agent shutdown requested by DesktopApp.disconnect (local Disconnect action)")
             self.stop_event.set()
             self.status_var.set("Disconnected by host")
             self.running = False

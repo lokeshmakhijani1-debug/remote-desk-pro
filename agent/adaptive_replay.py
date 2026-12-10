@@ -92,6 +92,8 @@ def resolve_target(step: dict[str, Any], screen_size: tuple[int,int],
     if anchor.get("name") or anchor.get("role"): tiers.append("uia")
     if anchor.get("text"): tiers.append("ocr")
     if anchor.get("template_png"): tiers.append("template")
+    if anchor or step.get("intent"):
+        tiers.append("vision")
     tiers.append("relative")
     if strategy: tiers=[strategy]
     attempts=[]
@@ -104,6 +106,14 @@ def resolve_target(step: dict[str, Any], screen_size: tuple[int,int],
                 point=(ocr_resolver or _ocr_anchor)(anchor)
             elif tier=="template" and anchor.get("template_png"):
                 point=_template_anchor(anchor,screen_size)
+            elif tier=="vision":
+                try:
+                    from agent.llm_provider import VisionProvider
+                except ModuleNotFoundError:
+                    from llm_provider import VisionProvider
+                vision=VisionProvider().resolve_target(step.get("intent") or anchor.get("name") or anchor.get("text") or step.get("action"))
+                if vision.get("found") and float(vision.get("confidence",0)) >= 0.65:
+                    point=(round(float(vision["x"])*(screen_size[0]-1)),round(float(vision["y"])*(screen_size[1]-1)))
         except Exception:
             point=None
         attempts.append(tier)
