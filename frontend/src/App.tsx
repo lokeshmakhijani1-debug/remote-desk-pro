@@ -1,4 +1,4 @@
-﻿import {useEffect,useRef,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import {Activity,ArrowLeftRight,Bell,BookOpen,ChevronDown,Clipboard,Computer,Download,Folder,Globe2,Keyboard,Lock,LogOut,MessageSquare,Monitor,MonitorUp,MousePointer2,Plus,RefreshCw,Search,Settings,ShieldCheck,Signal,Upload,Video,X,ZoomIn,ZoomOut,Menu,SlidersHorizontal,Play,Square} from "lucide-react";
 import {request,requestWithMethod,wsUrl,type Device,type User} from "./api";
 import {init as initZstd,compress as zstdCompress} from "@bokuweb/zstd-wasm";
@@ -128,10 +128,15 @@ export default function App(){
   if(!navigator.mediaDevices?.getUserMedia){setToast("Microphone access requires a supported browser and a secure HTTPS connection.");return;}
   try{
    audioIceRestartAttempts.current=0;
+   const iceConfig=await request<{ice_servers:{urls:string;username?:string;credential?:string}[]}>("/api/ice-servers",token);
+   const dynamicIceServers=iceConfig.ice_servers?.filter(server=>server&&typeof server.urls==="string"&&server.urls.trim())||[];
+   if(!dynamicIceServers.length)throw new Error("The server did not provide usable WebRTC ICE servers.");
+   const updatedSession={...activeSession,ice_servers:dynamicIceServers};
+   sessionRef.current=updatedSession;setSession(updatedSession);
    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{ideal:true},noiseSuppression:{ideal:true},autoGainControl:{ideal:true}},video:false});
    localAudioRef.current=stream;
    audioCallWantedRef.current=true;
-   const configuredIceServers=sessionRef.current?.ice_servers?.filter(server=>server&&typeof server.urls==="string"&&server.urls.trim())||[];
+   const configuredIceServers=dynamicIceServers;
    const pc=new RTCPeerConnection({iceServers:configuredIceServers.length?configuredIceServers:[{urls:"stun:stun.l.google.com:19302"}],iceCandidatePoolSize:4,bundlePolicy:"max-bundle"});
    pcRef.current=pc;
    for(const track of stream.getTracks()){
@@ -209,9 +214,14 @@ export default function App(){
       pcRef.current?.close();pcRef.current=null;pendingAudioIceRef.current=[];
       if(remoteAudioElRef.current){remoteAudioElRef.current.srcObject=null;remoteAudioElRef.current.remove();remoteAudioElRef.current=null;}
       prepareRemoteAudioPlayback();
-      const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{ideal:true},noiseSuppression:{ideal:true},autoGainControl:{ideal:true}},video:false});
+      const iceConfig=await request<{ice_servers:{urls:string;username?:string;credential?:string}[]}>("/api/ice-servers",token);
+   const dynamicIceServers=iceConfig.ice_servers?.filter(server=>server&&typeof server.urls==="string"&&server.urls.trim())||[];
+   if(!dynamicIceServers.length)throw new Error("The server did not provide usable WebRTC ICE servers.");
+   const updatedSession={...activeSession,ice_servers:dynamicIceServers};
+   sessionRef.current=updatedSession;setSession(updatedSession);
+   const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:{ideal:true},noiseSuppression:{ideal:true},autoGainControl:{ideal:true}},video:false});
       localAudioRef.current=stream;audioCallWantedRef.current=true;
-      const configuredIceServers=sessionRef.current?.ice_servers?.filter(server=>server&&typeof server.urls==="string"&&server.urls.trim())||[];
+      const configuredIceServers=dynamicIceServers;
       const pc=new RTCPeerConnection({iceServers:configuredIceServers.length?configuredIceServers:[{urls:"stun:stun.l.google.com:19302"}],iceCandidatePoolSize:4,bundlePolicy:"max-bundle"});
       pcRef.current=pc;
       for(const track of stream.getAudioTracks())pc.addTrack(track,stream);
@@ -405,7 +415,7 @@ export default function App(){
   const ws=socket.current;if(convertingRecording===filename)return;
   if(ws?.readyState!==WebSocket.OPEN||status!=="Connected (Live)"){setToast("Recording conversion requires an approved host session.");return;}
   setConvertingRecording(filename);
-  ws.send(JSON.stringify({type:"recording_convert_workflow",filename}));setToast("Converting "+filename+"â€¦");
+  ws.send(JSON.stringify({type:"recording_convert_workflow",filename}));setToast("Converting…"+filename+"â€¦");
  }
  function deleteHostRecording(filename:string){if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:"recording_delete",filename}));}
  function downloadHostRecording(filename:string){if(socket.current?.readyState!==WebSocket.OPEN)return;setRecordingReady(null);recordingDownloadRef.current={filename,chunks:[],offset:0,total:0,sha256:""};socket.current.send(JSON.stringify({type:"recording_download_chunk",filename,offset:0,length:131072}));setToast("Downloading recording in verified chunksâ€¦");}

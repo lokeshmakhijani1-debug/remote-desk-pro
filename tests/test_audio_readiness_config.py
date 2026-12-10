@@ -35,7 +35,8 @@ def test_browser_audio_capture_enables_acoustic_echo_protection_and_stun():
 def test_host_agent_uses_public_stun_configuration():
     source = (ROOT / "agent" / "host_agent.py").read_text(encoding="utf-8")
     backend_source = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
-    assert backend_source.count("build_ice_servers()") >= 2
+    assert backend_source.count("resolve_ice_servers()") >= 2
+    assert "build_ice_servers" in (ROOT / "backend" / "ice.py").read_text(encoding="utf-8")
     assert "DEFAULT_AUDIO_ICE_SERVERS" in source
     assert "AudioSession(ws, ice_servers=audio_ice_servers)" in source
     assert 'response.get("ice_servers") or DEFAULT_AUDIO_ICE_SERVERS' in source

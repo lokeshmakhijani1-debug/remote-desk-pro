@@ -13,6 +13,7 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
 from .config import settings, build_ice_servers
+from .ice import resolve_ice_servers
 from .database import SessionLocal, init_db, User, Device, AuditEvent, CommunityWorkflow, SavedWorkflow, verify_database_connection, DATABASE_KIND
 from .security import hash_secret, verify_secret, issue_token, read_token, new_device_id, new_dynamic_password
 
@@ -144,6 +145,13 @@ def enforce_rate_limit(key: str, limit: int = 8):
 def audit(db: Session, action: str, user_id: int | None = None, device_id: str | None = None, detail: str = ""):
     db.add(AuditEvent(user_id=user_id, device_id=device_id, action=action, detail=detail[:500]))
     db.commit()
+
+@app.get("/api/ice-servers")
+def get_ice_server_configuration(authorization: str | None = Header(default=None), db: Session = Depends(db_session)):
+    """Return short-lived WebRTC ICE credentials; never expose Twilio account credentials."""
+    current_user(authorization, db)
+    return {"ice_servers": resolve_ice_servers()}
+
 
 @app.get("/health", include_in_schema=False)
 @app.get("/api/health")
@@ -294,7 +302,7 @@ def connect(data: ConnectIn, request: Request, authorization: str | None = Heade
     db.commit()
     token = issue_token(f"viewer:{user.id}:{device.device_id}", user.role, settings.session_ttl_seconds)
     audit(db, "session.requested", user.id, device.device_id)
-    ice_servers = build_ice_servers()
+    ice_servers = resolve_ice_servers()
     return {"session_token":token,"device_id":device.device_id,"ice_servers":ice_servers}
 
 @app.post("/api/devices/refresh-session")
@@ -923,7 +931,7 @@ async def host_socket(ws: WebSocket, device_id: str):
                 pass
         device.online = True
         db.commit()
-        ice_servers = build_ice_servers()
+        ice_servers = await asyncio.to_thread(resolve_ice_servers)
         await ws.send_json({"type":"connected","device_id":device_id,"ice_servers":ice_servers})
         await hub.relay(device_id, ws, json.dumps({"type":"host_online"}))
         # A viewer may already be waiting while this host reconnects.

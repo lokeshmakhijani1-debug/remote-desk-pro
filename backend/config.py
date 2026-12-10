@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import logging
 import time
+from typing import Optional
 from pydantic import model_validator
 from pydantic_settings import BaseSettings,SettingsConfigDict
 
@@ -18,6 +19,8 @@ class Settings(BaseSettings):
     turn_url:str=""
     turn_username:str=""
     turn_credential:str=""
+    twilio_account_sid: Optional[str] = None
+    twilio_auth_token: Optional[str] = None
     turn_shared_secret:str=""
     turn_credential_ttl_seconds:int=3600
     features_unlocked:bool=True
@@ -31,6 +34,8 @@ class Settings(BaseSettings):
             raise ValueError("APP_SECRET_KEY must be a unique random value of at least 32 characters in production.")
         if self.turn_credential_ttl_seconds < 60 or self.turn_credential_ttl_seconds > 86400:
             raise ValueError("TURN_CREDENTIAL_TTL_SECONDS must be between 60 and 86400.")
+        if bool(self.twilio_account_sid and self.twilio_account_sid.strip()) != bool(self.twilio_auth_token and self.twilio_auth_token.strip()):
+            raise ValueError('TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN must be configured together.')
         return self
     @property
     def cors_list(self)->list[str]:

@@ -1,4 +1,7 @@
+import os
 from pathlib import Path
+
+import pytest
 
 from agent.host_controls import (
     SHORTCUTS,
@@ -42,6 +45,7 @@ def test_low_data_screen_policy_uses_smaller_capture_and_lower_frame_rate():
     assert not policy.set_quality("ultra")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Live Windows power APIs are available; this test is for headless fallback behavior.")
 def test_host_control_os_apis_have_safe_headless_fallbacks():
     assert isinstance(enumerate_monitors(), list)
     assert perform_shortcut("not-allowlisted") is False
