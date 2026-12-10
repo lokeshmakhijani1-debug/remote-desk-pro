@@ -142,12 +142,13 @@ else:
 
 
 class HostAudioProcessor:
-    """Bounded NLMS AEC plus spectral noise suppression and smoothed AGC."""
+    """Safe microphone pass-through; optional experimental NLMS AEC."""
     def __init__(self, sample_rate=AUDIO_SAMPLE_RATE, frame_samples=AUDIO_FRAME_SAMPLES,
-                 echo_delay_ms=100, filter_taps=96):
+                 echo_delay_ms=100, filter_taps=96, enable_aec=False):
         import numpy as np
         self._np = np
         self._sample_rate = int(sample_rate)
+        self._enable_aec = bool(enable_aec)
         self._delay_samples = max(0, int(self._sample_rate * echo_delay_ms / 1000))
         self._render = np.zeros(self._sample_rate * 2, dtype=np.float32)
         self._render_pos = 0
@@ -197,6 +198,11 @@ class HostAudioProcessor:
             return captured
         if not np.isfinite(captured).all():
             captured = np.nan_to_num(captured, nan=0.0, posinf=0.0, neginf=0.0)
+        # Keep the host microphone transparent by default. Frame-wise spectral
+        # gating and fast AGC can create metallic/warbling artifacts on speech.
+        # Enable the experimental AEC only after calibrating the render delay.
+        if not self._enable_aec:
+            return np.clip(captured, -1.0, 1.0).astype(np.float32, copy=False)
         reference = self._reference_frame(len(captured))
         residual = np.empty_like(captured)
         ref_rms = float(np.sqrt(np.mean(reference * reference) + 1e-12))
@@ -253,7 +259,7 @@ class HostMicrophoneTrack(MediaStreamTrack):
                     stream = self._sounddevice.InputStream(
                         device=selected_device, samplerate=AUDIO_SAMPLE_RATE,
                         channels=1, dtype="float32", blocksize=AUDIO_FRAME_SAMPLES,
-                        latency="low", callback=self._capture_callback,
+                        latency="high", callback=self._capture_callback,
                     )
                     stream.start()
                     self._stream = stream
@@ -513,7 +519,7 @@ class AudioSession:
                     output = self._sounddevice.OutputStream(
                         device=device_index, samplerate=AUDIO_SAMPLE_RATE,
                         channels=channels, dtype="float32", blocksize=AUDIO_FRAME_SAMPLES,
-                        latency="low",
+                        latency="high",
                     )
                     output.start()
                     self._output = output

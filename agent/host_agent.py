@@ -57,74 +57,14 @@ _AUDIO_UI_READY = threading.Event()
 
 
 def _start_audio_control_panel(loop, call_callback, mute_callback, hangup_callback):
-    """Run a small Windows Tk control surface; callbacks are marshalled to the agent loop."""
-    def run_ui():
-        try:
-            import tkinter as tk
-            root = tk.Tk()
-            root.title("Remote Desk Pro · Audio Call")
-            root.geometry("310x150")
-            root.resizable(False, False)
-            root.attributes("-topmost", True)
-            root.configure(bg="#f3f6fa")
-            tk.Label(root, text="REMOTE AUDIO", bg="#f3f6fa", fg="#25364d",
-                     font=("Segoe UI", 10, "bold")).pack(pady=(12, 4))
-            status = tk.StringVar(value="Ready for an approved viewer")
-            tk.Label(root, textvariable=status, bg="#f3f6fa", fg="#52637a",
-                     wraplength=280).pack(pady=3)
-            def schedule(callback):
-                loop.call_soon_threadsafe(lambda: asyncio.create_task(callback()))
-            row = tk.Frame(root, bg="#f3f6fa")
-            row.pack(pady=8)
-            tk.Button(row, text="Call Phone", command=lambda: schedule(call_callback),
-                      bg="#087d65", fg="white", relief="flat").pack(side="left", padx=4)
-            tk.Button(row, text="Mute / Unmute", command=lambda: schedule(mute_callback),
-                      relief="solid").pack(side="left", padx=4)
-            tk.Button(row, text="Hang Up", command=lambda: schedule(hangup_callback),
-                      bg="#fff1f0", fg="#b42318", relief="flat").pack(side="left", padx=4)
-            def poll_requests():
-                try:
-                    request = _AUDIO_UI_REQUESTS.get_nowait()
-                except queue.Empty:
-                    request = None
-                if request is not None:
-                    try:
-                        import winsound
-                        winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
-                    except Exception:
-                        try: root.bell()
-                        except Exception: pass
-                    dialog = tk.Toplevel(root)
-                    dialog.title("Incoming audio call")
-                    dialog.geometry("330x150")
-                    dialog.resizable(False, False)
-                    dialog.attributes("-topmost", True)
-                    dialog.transient(root)
-                    dialog.grab_set()
-                    tk.Label(dialog, text="Your phone is requesting an audio call.",
-                             font=("Segoe UI", 10, "bold"), wraplength=290).pack(pady=(22, 12))
-                    buttons = tk.Frame(dialog)
-                    buttons.pack()
-                    def finish(accepted):
-                        request["accepted"] = bool(accepted)
-                        request["done"].set()
-                        try: dialog.grab_release()
-                        except Exception: pass
-                        dialog.destroy()
-                        status.set("Call accepted" if accepted else "Call declined")
-                    tk.Button(buttons, text="Accept", command=lambda: finish(True),
-                              bg="#087d65", fg="white", relief="flat", width=12).pack(side="left", padx=8)
-                    tk.Button(buttons, text="Reject", command=lambda: finish(False),
-                              bg="#fff1f0", fg="#b42318", relief="flat", width=12).pack(side="left", padx=8)
-                    dialog.protocol("WM_DELETE_WINDOW", lambda: finish(False))
-                root.after(150, poll_requests)
-            root.after(150, poll_requests)
-            _AUDIO_UI_READY.set()
-            root.mainloop()
-        except Exception:
-            log.warning("Audio call desktop controls could not be opened", exc_info=True)
-    threading.Thread(target=run_ui, name="RemoteDeskAudioUI", daemon=True).start()
+    """Keep Tk single-threaded; the desktop app owns the only Tk mainloop.
 
+    A second Tk interpreter on a worker thread can crash Python inside tcl86t.dll
+    on affected Windows builds when a viewer session becomes live. Use the native
+    Windows consent dialog below instead of creating another Tk root.
+    """
+    _AUDIO_UI_READY.clear()
+    log.info("Audio controls use native Windows consent; secondary Tk panel disabled")
 
 def _native_audio_call_consent():
     """Fallback prompt for Windows hosts where Tk cannot create an interactive window."""

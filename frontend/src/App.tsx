@@ -465,7 +465,7 @@ export default function App(){
  }
  async function acquireProcessedAudioStream():Promise<MediaStream>{
   const stream=await navigator.mediaDevices.getUserMedia({
-   audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},
+   audio:{echoCancellation:{ideal:"all"} as unknown as ConstrainBoolean,noiseSuppression:{ideal:true},autoGainControl:{ideal:true},channelCount:{ideal:1},sampleRate:{ideal:48000}},
    video:false
   });
   const track=stream.getAudioTracks()[0];

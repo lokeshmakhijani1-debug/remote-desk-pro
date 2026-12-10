@@ -290,7 +290,7 @@ def test_audio_input_candidates_exclude_stereo_mix_and_loopback_by_default():
 
 def test_host_audio_processor_cancels_render_reference_echo():
     import numpy as np
-    processor = HostAudioProcessor(echo_delay_ms=100)
+    processor = HostAudioProcessor(echo_delay_ms=100, enable_aec=True)
     samples = 960
     time_axis = np.arange(samples, dtype=np.float32) / 48000
     render = (0.2 * np.sin(2 * np.pi * 700 * time_axis)).astype(np.float32)
@@ -318,3 +318,11 @@ def test_echo_processor_sanitizes_non_finite_capture_samples():
     cleaned = processor.process_capture(np.array([0.1, np.nan, np.inf, -np.inf] * 240, dtype=np.float32))
     assert cleaned.shape == (960,)
     assert np.isfinite(cleaned).all()
+
+def test_host_microphone_processing_is_transparent_by_default():
+    import numpy as np
+    processor = HostAudioProcessor()
+    source = (0.08 * np.sin(2 * np.pi * 713 * np.arange(960) / 48000)).astype(np.float32)
+    processed = processor.process_capture(source)
+    assert float(np.max(np.abs(processed - source))) < 1e-7
+    assert processor._enable_aec is False
