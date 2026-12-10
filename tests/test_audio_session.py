@@ -65,6 +65,13 @@ def test_host_playback_uses_os_default_speaker_and_stereo_48khz():
     session._close_output()
 
 
+def test_audio_session_initializes_shared_echo_processor():
+    session = AudioSession(websocket=None)
+    assert isinstance(session._audio_processor, HostAudioProcessor)
+    track = HostMicrophoneTrack(audio_processor=session._audio_processor)
+    assert track._audio_processor is session._audio_processor
+
+
 def test_host_microphone_mute_is_independent_of_viewer_audio_state():
     session = AudioSession(websocket=None)
     class Track:
@@ -295,3 +302,19 @@ def test_host_audio_processor_cancels_render_reference_echo():
         residual = processor.process_capture(render * 0.4)
         residual_levels.append(float(np.sqrt(np.mean(residual * residual))))
     assert residual_levels[-1] < residual_levels[0] * 0.05
+
+def test_echo_processor_bounds_oversized_render_reference():
+    import numpy as np
+    processor = HostAudioProcessor()
+    oversized = np.ones(processor._render.size + 1024, dtype=np.float32)
+    processor.push_render_reference(oversized)
+    assert processor._render_total == processor._render.size
+    assert np.all(processor._render == 1.0)
+
+
+def test_echo_processor_sanitizes_non_finite_capture_samples():
+    import numpy as np
+    processor = HostAudioProcessor()
+    cleaned = processor.process_capture(np.array([0.1, np.nan, np.inf, -np.inf] * 240, dtype=np.float32))
+    assert cleaned.shape == (960,)
+    assert np.isfinite(cleaned).all()

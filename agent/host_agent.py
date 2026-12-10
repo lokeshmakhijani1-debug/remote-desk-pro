@@ -1078,12 +1078,15 @@ async def run_once(args, stop_event=None):
                                         workflow_id=workflow_id, run_id=run_id, resume=resume,
                                         resume_event=workflow_resume_event, status_callback=report_workflow_status)
                                     if result.get("cancelled"):
+                                        terminal_status = "stopped"
                                         detail = "Workflow replay stopped after " + str(int(result.get("executed", 0))) + " steps."
                                     else:
+                                        terminal_status = "completed"
                                         detail = "Workflow replayed: " + str(int(result.get("executed", 0))) + "/" + str(int(result.get("steps", 0))) + " steps."
                                     if result.get("warnings"):
                                         detail += " (" + str(len(result["warnings"])) + " warnings)"
                                 except Exception as exc:
+                                    terminal_status = "failed"
                                     logging.getLogger("remote-desk-agent.workflow").exception(
                                         "workflow replay failed workflow_id=%s run_id=%s", workflow_id, run_id)
                                     detail = "Workflow replay failed: " + str(exc)[:180]
@@ -1091,10 +1094,12 @@ async def run_once(args, stop_event=None):
                                     if not locals().get("result", {}).get("cancelled", False):
                                         workflow_path.unlink(missing_ok=True)
                                 if streaming.is_set():
-                                    await ws.send(json.dumps({"type": "workflow_replay_status", "detail": detail}))
+                                    logging.getLogger("remote-desk-agent.workflow").info("workflow replay terminal status=%s workflow_id=%s run_id=%s detail=%s", terminal_status, workflow_id, run_id, detail)
+                                    await ws.send(json.dumps({"type": "workflow_replay_status", "status": terminal_status, "detail": detail}))
                             workflow_replay_task = asyncio.create_task(execute_saved_workflow(
                                 replay_engine, target, runtime_variables, runtime_batch_records, runtime_csv_data, runtime_run_id, runtime_resume))
-                            await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "Saved workflow replay started on the host."}))
+                            log.info("workflow replay task started workflow_id=%s run_id=%s", workflow_id, runtime_run_id)
+                            await ws.send(json.dumps({"type": "workflow_replay_status", "status": "running", "detail": "Saved workflow replay started on the host."}))
                     except Exception as exc:
                         log.warning("Saved workflow replay request rejected workflow_id=%s: %s",
                                     message.get("workflow_id"), exc, exc_info=True)

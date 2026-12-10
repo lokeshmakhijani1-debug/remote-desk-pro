@@ -165,6 +165,9 @@ class HostAudioProcessor:
         if mono.ndim > 1:
             mono = np.mean(mono, axis=1)
         mono = np.clip(mono.reshape(-1), -1.0, 1.0)
+        # Bound large callback writes before touching the AEC ring buffer.
+        if mono.size > self._render.size:
+            mono = mono[-self._render.size:]
         if not mono.size:
             return
         with self._lock:
@@ -192,6 +195,8 @@ class HostAudioProcessor:
         captured = np.asarray(samples, dtype=np.float32).reshape(-1)
         if not captured.size:
             return captured
+        if not np.isfinite(captured).all():
+            captured = np.nan_to_num(captured, nan=0.0, posinf=0.0, neginf=0.0)
         reference = self._reference_frame(len(captured))
         residual = np.empty_like(captured)
         ref_rms = float(np.sqrt(np.mean(reference * reference) + 1e-12))
@@ -341,7 +346,11 @@ class AudioSession:
         self._input_device = None
         self._output_device = None
         self._output_device_candidates = [None]
-        self._audio_processor = None
+        try:
+            self._audio_processor = HostAudioProcessor()
+        except Exception as exc:
+            self._audio_processor = None
+            log.warning('Host audio processing unavailable; echo cancellation is disabled: %s', exc)
 
     def _prepare_audio_devices(self):
         if self._sounddevice is None:
@@ -475,7 +484,8 @@ class AudioSession:
                 for output_frame in resampler.resample(frame):
                     samples = output_frame.to_ndarray().reshape(-1, AUDIO_OUTPUT_CHANNELS)
                     # Feed the exact remote PCM sent to the speaker into the AEC render path.
-                    self._audio_processor.push_render_reference(samples)
+                    if self._audio_processor is not None:
+                        self._audio_processor.push_render_reference(samples)
                     await asyncio.to_thread(self._write_output, samples)
             except asyncio.CancelledError:
                 raise
