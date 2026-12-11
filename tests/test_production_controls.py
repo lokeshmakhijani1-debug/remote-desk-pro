@@ -42,7 +42,8 @@ def test_low_data_screen_policy_uses_smaller_capture_and_lower_frame_rate():
     assert not policy.set_quality("ultra")
 
 
-def test_host_control_os_apis_have_safe_headless_fallbacks():
+def test_host_control_os_apis_have_safe_headless_fallbacks(monkeypatch):
+    monkeypatch.setattr(set_local_input_locked.__globals__['os'], 'name', 'posix')
     assert isinstance(enumerate_monitors(), list)
     assert perform_shortcut("not-allowlisted") is False
     assert set_local_input_locked(True) is False
@@ -104,11 +105,13 @@ def test_large_file_transfer_contract_retains_five_gib_limit_and_ack_resume():
     assert "EndpointFileReceiver" in host and "transfer_resume_req" in host
 
 
-def test_host_input_lock_is_always_released_on_session_cleanup():
+def test_host_input_lock_is_always_released_on_session_cleanup_and_remote_injection_passes():
     host = (ROOT / "agent" / "host_agent.py").read_text(encoding="utf-8")
     controls = (ROOT / "agent" / "host_controls.py").read_text(encoding="utf-8")
     assert "set_local_input_locked(False)" in host
-    assert "threading.Thread(target=hold_blocked_input" in controls
-    assert "release.wait(timeout)" in controls
-    assert "user32.BlockInput(False)" in controls
-    assert "threading.Timer(timeout, watchdog_unlock)" not in controls
+    assert "set_privacy_input_locked(False)" in host
+    assert "LLKHF_INJECTED" in controls
+    assert "LLMHF_INJECTED" in controls
+    assert "PostThreadMessageW" in controls
+    assert "threading.Timer(timeout, lambda: set_privacy_input_locked(False))" in controls
+    assert "BlockInput(" not in controls

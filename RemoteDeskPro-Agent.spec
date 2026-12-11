@@ -8,9 +8,13 @@ hiddenimports = [
     "privacy_overlay", "session_recorder", "resumable_transfer",
     "websockets.asyncio.client", "websockets.asyncio.connection",
     "win32gui", "win32process", "win32api", "win32con", "certifi",
-    "av", "aiortc", "sounddevice", "webview",
+    "av", "aiortc", "sounddevice", "webview", "pywinauto",
+    "pytesseract", "cv2", "playwright.sync_api", "pyautogui",
+    "pyperclip", "psutil",
 ]
-for package in ("aiortc", "av", "sounddevice", "webview", "websockets"):
+for package in ("aiortc", "av", "sounddevice", "webview", "websockets",
+                "pywinauto", "pytesseract", "cv2", "playwright",
+                "pyautogui", "pyperclip", "psutil"):
     package_datas, package_binaries, package_hiddenimports = collect_all(package)
     datas += package_datas
     binaries += package_binaries

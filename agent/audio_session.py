@@ -32,6 +32,7 @@ def resolve_audio_device(sounddevice_module: Any, preferred_index: int, directio
             devices = [devices]
         devices = list(devices)
     except Exception:
+        log.warning("Audio device enumeration failed; preserving preferred %s device=%s", direction, preferred_index, exc_info=True)
         return preferred_index
     def usable(index):
         return (isinstance(index, int) and 0 <= index < len(devices)
@@ -141,7 +142,7 @@ class HostMicrophoneTrack(MediaStreamTrack):
             log.info("Host microphone capture started.")
         except Exception as exc:
             self._stream = None
-            log.warning("Host microphone unavailable; sending silence: %s", exc)
+            log.exception("Host microphone unavailable; sending silence")
 
     def _capture_callback(self, indata, frames, timing, status):
         if status:
@@ -219,17 +220,61 @@ class AudioSession:
             self._sounddevice = sd
         self._input_device = resolve_audio_device(self._sounddevice, DEFAULT_INPUT_DEVICE, "input")
         self._output_device = resolve_audio_device(self._sounddevice, DEFAULT_OUTPUT_DEVICE, "output")
+        log.info("Audio devices resolved input=%s output=%s", self._input_device, self._output_device)
+
+    async def _send_signal(self, message: dict) -> bool:
+        """Send audio signaling without surfacing expected closed-socket races."""
+        import json
+        try:
+            await self.websocket.send(json.dumps(message))
+            return True
+        except Exception as exc:
+            closed = (
+                exc.__class__.__name__.startswith("ConnectionClosed")
+                or getattr(self.websocket, "closed", False)
+                or getattr(getattr(self.websocket, "state", None), "name", "") == "CLOSED"
+            )
+            if not closed:
+                raise
+            log.warning("Audio signaling skipped because relay WebSocket is closed: %s", exc)
+            return False
+
+    def _attach_peer_diagnostics(self):
+        """Log ICE, peer-connection and signaling state transitions."""
+        pc = self.pc
+        if pc is None:
+            return
+
+        @pc.on("iceconnectionstatechange")
+        async def on_ice_connection_state_change():
+            log.info("WebRTC ICE connection state changed: %s", pc.iceConnectionState)
+
+        @pc.on("connectionstatechange")
+        async def on_connection_state_change():
+            log.info("WebRTC peer connection state changed: %s", pc.connectionState)
+
+        @pc.on("signalingstatechange")
+        async def on_signaling_state_change():
+            log.info("WebRTC signaling state changed: %s", pc.signalingState)
+
+        @pc.on("icegatheringstatechange")
+        async def on_ice_gathering_state_change():
+            log.info("WebRTC ICE gathering state changed: %s", pc.iceGatheringState)
 
     async def accept_offer(self, sdp: dict):
         if RTCPeerConnection is None:
             raise RuntimeError("WebRTC audio dependencies are unavailable") from _AIORTC_IMPORT_ERROR
         await self.close()
         try:
-            self._prepare_audio_devices()
-        except Exception as exc:
-            log.warning("Audio device enumeration unavailable; using configured Windows defaults: %s", exc)
+            await asyncio.to_thread(self._prepare_audio_devices)
+        except Exception:
+            log.exception("Audio device enumeration unavailable; using configured Windows defaults")
         self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
-        self.microphone = HostMicrophoneTrack(self._sounddevice, self._input_device)
+        self._attach_peer_diagnostics()
+        log.info("WebRTC audio offer accepted; creating host microphone and playback tracks")
+        self.microphone = await asyncio.to_thread(
+            HostMicrophoneTrack, self._sounddevice, self._input_device
+        )
         self.microphone.enabled = not self._muted
         self.pc.addTrack(self.microphone)
 
@@ -243,15 +288,17 @@ class AudioSession:
         await self.pc.setRemoteDescription(
             RTCSessionDescription(sdp=str(sdp.get("sdp", "")), type="offer")
         )
+        log.info("WebRTC remote offer description applied")
         for candidate in self._pending_candidates:
             await self._apply_candidate(candidate)
         self._pending_candidates.clear()
         answer = await self.pc.createAnswer()
         await self.pc.setLocalDescription(answer)
-        await self.websocket.send(__import__("json").dumps({
+        await self._send_signal({
             "type": "audio_call_answer",
             "sdp": {"type": self.pc.localDescription.type, "sdp": limit_opus_sdp_bitrate(self.pc.localDescription.sdp)},
-        }))
+        })
+        log.info("WebRTC audio answer signaling sent")
 
     async def create_offer(self):
         """Start a host-initiated call and signal its offer to the connected viewer."""
@@ -259,11 +306,15 @@ class AudioSession:
             raise RuntimeError("WebRTC audio dependencies are unavailable") from _AIORTC_IMPORT_ERROR
         await self.close()
         try:
-            self._prepare_audio_devices()
-        except Exception as exc:
-            log.warning("Audio device enumeration unavailable; using configured Windows defaults: %s", exc)
+            await asyncio.to_thread(self._prepare_audio_devices)
+        except Exception:
+            log.exception("Audio device enumeration unavailable; using configured Windows defaults")
         self.pc = RTCPeerConnection(build_audio_rtc_configuration(self.ice_servers))
-        self.microphone = HostMicrophoneTrack(self._sounddevice, self._input_device)
+        self._attach_peer_diagnostics()
+        log.info("WebRTC host-initiated audio offer creating")
+        self.microphone = await asyncio.to_thread(
+            HostMicrophoneTrack, self._sounddevice, self._input_device
+        )
         self.microphone.enabled = not self._muted
         self.pc.addTrack(self.microphone)
 
@@ -276,11 +327,12 @@ class AudioSession:
 
         offer = await self.pc.createOffer()
         await self.pc.setLocalDescription(offer)
-        await self.websocket.send(__import__("json").dumps({
+        await self._send_signal({
             "type": "audio_call_offer",
             "sdp": {"type": self.pc.localDescription.type, "sdp": limit_opus_sdp_bitrate(self.pc.localDescription.sdp)},
             "initiator": "host",
-        }))
+        })
+        log.info("WebRTC audio offer signaling sent")
 
     async def accept_answer(self, sdp: dict):
         if self.pc is None:
@@ -288,6 +340,7 @@ class AudioSession:
         await self.pc.setRemoteDescription(
             RTCSessionDescription(sdp=str(sdp.get("sdp", "")), type="answer")
         )
+        log.info("WebRTC remote answer applied")
         for candidate in self._pending_candidates:
             await self._apply_candidate(candidate)
         self._pending_candidates.clear()
@@ -308,9 +361,11 @@ class AudioSession:
         candidate.sdpMid = value.get("sdpMid")
         candidate.sdpMLineIndex = value.get("sdpMLineIndex")
         await self.pc.addIceCandidate(candidate)
+        log.debug("WebRTC remote ICE candidate applied")
 
     def set_muted(self, muted: bool):
         self._muted = bool(muted)
+        log.info("Host microphone mute state changed muted=%s", self._muted)
         if self.microphone is not None:
             self.microphone.enabled = not self._muted
 
@@ -323,7 +378,7 @@ class AudioSession:
                 raise RuntimeError("PyAV audio resampling is unavailable")
             resampler = AudioResampler(format="flt", layout="stereo", rate=AUDIO_SAMPLE_RATE)
         except Exception as exc:
-            log.warning("Host playback unavailable; remote audio will be discarded: %s", exc)
+            log.exception("Host playback unavailable; remote audio will be discarded")
             self._sounddevice = None
             return
         while True:
@@ -335,7 +390,7 @@ class AudioSession:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                log.info("Remote audio track ended or playback failed: %s", exc)
+                log.info("Remote audio track ended or playback failed: %s", exc, exc_info=True)
                 break
 
     def _write_output(self, samples):
@@ -349,7 +404,7 @@ class AudioSession:
                 self._output.start()
             self._output.write(samples)
         except Exception as exc:
-            log.warning("Host audio output device failed; dropping audio: %s", exc)
+            log.exception("Host audio output device failed; dropping audio")
             self._close_output()
 
     def _close_output(self):
@@ -362,14 +417,17 @@ class AudioSession:
                 pass
 
     async def close(self):
+        if self.pc is not None:
+            log.info("Closing WebRTC audio peer; connection_state=%s ice_state=%s",
+                     self.pc.connectionState, self.pc.iceConnectionState)
         for task in tuple(self._playback_tasks):
             task.cancel()
         if self._playback_tasks:
             await asyncio.gather(*self._playback_tasks, return_exceptions=True)
         self._playback_tasks.clear()
         if self.microphone is not None:
-            self.microphone.stop()
-            self.microphone = None
+            microphone, self.microphone = self.microphone, None
+            await asyncio.to_thread(microphone.stop)
         if self.pc is not None:
             try:
                 await self.pc.close()
