@@ -144,6 +144,7 @@ def test_replay_releases_held_keys_when_cancelled(tmp_path, monkeypatch):
 def test_schema_v2_records_throttled_mouse_move_as_distinct_action(tmp_path, monkeypatch):
     import json
     monkeypatch.setattr(workflow_engine, "_active_context", lambda: {})
+    monkeypatch.setattr(workflow_engine, "_semantic_anchor_at", lambda *_args: {})
     recorder=WorkflowRecorder(tmp_path)
     recorder.set_enabled(True)
     recorder._last_move=0
