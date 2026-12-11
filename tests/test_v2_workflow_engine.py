@@ -251,6 +251,9 @@ def test_recorder_defaults_click_verification_to_uia_when_anchor_available(tmp_p
                            {"role": "Button", "name": "Save", "automation_id": "saveButton"}]}
     monkeypatch.setattr(workflow_engine, "_semantic_anchor_at", lambda *_: anchor)
     recorder = WorkflowRecorder(tmp_path)
+    # CI runners are headless; provide deterministic screen geometry so the mocked
+    # semantic-anchor resolver is exercised just as it is on a desktop host.
+    recorder._screen = {"width": 1000, "height": 800}
     recorder.set_enabled(True)
     recorder.record_control({"event": "mouse_down", "x": .5, "y": .5, "button": 0})
     step = recorder._steps[0]
