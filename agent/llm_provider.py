@@ -6,7 +6,7 @@ class VisionProviderError(RuntimeError): pass
 class VisionProvider:
  def __init__(self):
   self.provider=os.getenv("RDP_VISION_PROVIDER","ollama").lower()
-  self.model=os.getenv("RDP_VISION_MODEL","llava" if self.provider=="ollama" else "gpt-4o-mini")
+  self.model=os.getenv("RDP_VISION_MODEL","moondream" if self.provider=="ollama" else "gpt-4o-mini")
   self.timeout=max(2,min(int(os.getenv("RDP_VISION_TIMEOUT","18")),60))
  def capture(self):
   import mss
@@ -50,9 +50,9 @@ class VisionProvider:
    key=os.getenv({"openai":"OPENAI_API_KEY","groq":"GROQ_API_KEY","gemini":"GEMINI_API_KEY"}.get(self.provider,""))
    if not key: raise VisionProviderError("Vision API key missing")
    if self.provider=="gemini":
-    url=f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={key}"
+    url=f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
     payload={"contents":[{"parts":[{"text":prompt},{"inline_data":{"mime_type":"image/jpeg","data":image}}]}],"generationConfig":{"responseMimeType":"application/json"}}
-    headers={}
+    headers={"x-goog-api-key":key}
    else:
     base=os.getenv("OPENAI_BASE_URL","https://api.openai.com/v1") if self.provider=="openai" else os.getenv("GROQ_BASE_URL","https://api.groq.com/openai/v1")
     url=base.rstrip("/")+"/chat/completions"; headers={"Authorization":"Bearer "+key}
