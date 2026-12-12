@@ -497,12 +497,17 @@ class DesktopApp:
             logger.warning("Unable to update Windows execution state", exc_info=True)
 
     def close(self):
+        if self.session_live and not messagebox.askyesno(chr(67)+chr(108)+chr(111)+chr(115)+chr(101)+chr(63), chr(65)+chr(99)+chr(116)+chr(105)+chr(118)+chr(101)+chr(32)+chr(115)+chr(101)+chr(115)+chr(115)+chr(105)+chr(111)+chr(110)+chr(46)+chr(32)+chr(67)+chr(111)+chr(110)+chr(116)+chr(105)+chr(110)+chr(117)+chr(101)+chr(63), parent=self.root):
+            return
         if self.running:
             logger.warning("Agent shutdown requested by DesktopApp.close (window close)")
             self.stop_event.set()
             self.running = False
         self._set_system_awake(False)
-        self.root.destroy()
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
 
     def _copy(self, value):
         self.root.clipboard_clear(); self.root.clipboard_append(value); self.root.update()
@@ -705,14 +710,22 @@ class DesktopApp:
         def update():
             self.telemetry_snapshot = dict(snapshot)
             self.diag_text.configure(text=self._diagnostics_text())
-        self.root.after(0, update)
+        if not self.stop_event.is_set():
+            try:
+                self.root.after(0, update)
+            except Exception:
+                pass
 
     def _agent_diagnostics(self, last_error, latency_ms):
         def update():
             self.last_error = last_error or "None"
             self.latency_ms = latency_ms
             self.diag_text.configure(text=self._diagnostics_text())
-        self.root.after(0, update)
+        if not self.stop_event.is_set():
+            try:
+                self.root.after(0, update)
+            except Exception:
+                pass
 
     def _agent_status(self, value: str):
         normalized = value.lower()
@@ -725,7 +738,11 @@ class DesktopApp:
             self.status_var.set(value)
             if disconnected:
                 self.session_recording_var.set(False)
-        self.root.after(0, update)
+        if not self.stop_event.is_set():
+            try:
+                self.root.after(0, update)
+            except Exception:
+                pass
         logger.info("Status: %s", value)
 
     def run(self):

@@ -336,7 +336,7 @@ export default function App(){
            }else socket.current?.send(JSON.stringify({type:"recording_download_chunk",filename:pending.filename,offset:pending.offset,length:131072}));
          }catch{recordingDownloadRef.current=null;setToast("Recording download response was invalid.");}
        }
-     }if(m.type==="workflow_replay_status"){const detail=String(m.detail||"Workflow replay finished");const state=String(m.state||m.status||"");if(state==="human_intervention_required"&&Number(m.workflow_id)>0&&typeof m.run_id==="string"&&m.run_id.length>=8)setPausedWorkflow({workflow_id:Number(m.workflow_id),run_id:m.run_id});if(["human_intervention_resumed","completed","failed","cancelled"].includes(state))setPausedWorkflow(null);setToast(detail);setWorkflowMessage(detail);}
+     }if(m.type==="workflow_replay_status"){const detail=String(m.detail||"Workflow replay finished");const state=String(m.state||m.status||"");if(state==="human_intervention_required"&&Number(m.workflow_id)>0&&typeof m.run_id==="string"&&m.run_id.length>=8)setPausedWorkflow({workflow_id:Number(m.workflow_id),run_id:m.run_id});if(["human_intervention_resumed","completed","failed","cancelled"].includes(state))setPausedWorkflow(null);setRunningWorkflowId(null);setToast(detail);setWorkflowMessage(detail);}
      if(m.type==="workflow_convert_error"){workflowExportRef.current=null;setConvertingRecording(null);setToast(String(m.detail||"Recording conversion failed"));}
      if(m.type==="workflow_export_start"){
       const size=Number(m.total_bytes)||0;
@@ -467,7 +467,7 @@ export default function App(){
   setRunningWorkflowId(id);setToast("Sending workflow to the connected Windows host.");
   try{const runtime=runtimeWorkflowInputs();const run_id=crypto.randomUUID();const result=await request<{detail:string;run_id:string}>("/api/workflows/"+id+"/run",token,{device_id:session.device_id,run_id,...runtime});setPausedWorkflow(null);setToast(result.detail||"Workflow replay started on the host.");}
   catch(e){setToast(e instanceof Error?e.message:"Workflow could not be started on the host.");}
-  finally{setRunningWorkflowId(null);}
+  finally{window.setTimeout(function(){setRunningWorkflowId(function(c){return c===id?null:c;});},8000);}
  }
  async function resumePausedWorkflow(){
   if(!pausedWorkflow||!token||!session||status!=="Connected (Live)")return;
