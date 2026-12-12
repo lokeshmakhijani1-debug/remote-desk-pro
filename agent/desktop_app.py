@@ -52,6 +52,7 @@ def _acquire_single_instance():
         handle = kernel32.CreateMutexW(None, True, "Local\\RemoteDeskProAgentMutex")
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
+    if ctypes.get_last_error() == 183:
         kernel32.CloseHandle(handle)
         _focus_existing_window()
         return False
@@ -614,6 +615,32 @@ class DesktopApp:
         (Path.home() / "Downloads").mkdir(parents=True, exist_ok=True)
         return True
 
+    def _bring_dialog_front(self, dialog):
+        try:
+            self.root.deiconify(); self.root.lift(); dialog.lift(); dialog.attributes("-topmost", True); dialog.focus_force()
+            if os.name == "nt":
+                import winsound; winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+                hwnd = int(dialog.winfo_id()); ctypes.windll.user32.ShowWindow(hwnd, 9); ctypes.windll.user32.SetForegroundWindow(hwnd)
+        except Exception: pass
+
+    async def _ask_audio_consent(self):
+        future = concurrent.futures.Future()
+        def show():
+            dialog = tk.Toplevel(self.root); dialog.title("Incoming audio call"); dialog.geometry("360x170"); dialog.resizable(False, False); dialog.transient(self.root); dialog.grab_set()
+            tk.Label(dialog, text="INCOMING AUDIO CALL", fg="#087d65", font=("Segoe UI", 10, "bold")).pack(pady=(16, 4))
+            tk.Label(dialog, text="Your connected phone is requesting a two-way audio call.", font=("Segoe UI", 10, "bold"), wraplength=320).pack(pady=(4, 14))
+            def finish(acc):
+                if not future.done(): future.set_result(bool(acc))
+                try: dialog.grab_release()
+                except Exception: pass
+                dialog.destroy(); self.status_var.set("Audio call accepted" if acc else "Audio call declined")
+            btns = tk.Frame(dialog); btns.pack(pady=4)
+            tk.Button(btns, text="Accept", command=lambda: finish(True), bg="#087d65", fg="white", relief="flat", width=12, pady=4).pack(side="left", padx=8)
+            tk.Button(btns, text="Reject", command=lambda: finish(False), bg="#fff1f0", fg="#b42318", relief="flat", width=12, pady=4).pack(side="left", padx=8)
+            dialog.protocol("WM_DELETE_WINDOW", lambda: finish(False)); self._bring_dialog_front(dialog)
+        self.root.after(0, show)
+        return await asyncio.wrap_future(future)
+
     async def _ask_consent(self, device_id: str, dynamic_password: str):
         if os.environ.get("RDP_REQUIRE_MANUAL_APPROVAL", "").strip().lower() not in ("1", "true", "yes", "on"):
             return True
@@ -652,6 +679,7 @@ class DesktopApp:
                 host_agent.set_status_callback(self._agent_status)
                 host_agent.set_consent_callback(self._ask_consent)
                 host_agent.set_file_consent_callback(self._ask_file_consent)
+                if hasattr(host_agent, 'set_audio_consent_callback'): host_agent.set_audio_consent_callback(self._ask_audio_consent)
                 host_agent.set_diagnostics_callback(self._agent_diagnostics)
                 host_agent.set_telemetry_callback(self._agent_telemetry)
                 host_agent.set_workflow_recorder(self.workflow_recorder)

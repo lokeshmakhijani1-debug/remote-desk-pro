@@ -5,6 +5,7 @@ import ctypes
 import math
 import time
 import base64
+import inspect
 import json
 import logging
 import os
@@ -147,16 +148,15 @@ def _native_audio_call_consent():
 
 
 async def _request_audio_call_consent(timeout_seconds=120):
-    # Wait briefly for the Tk control panel to become interactive. If tkinter is
-    # unavailable in a packaged agent or the desktop session is non-interactive,
-    # use a native Windows consent dialog rather than silently timing out.
-    ui_ready = await asyncio.to_thread(_AUDIO_UI_READY.wait, 3.0)
-    if not ui_ready:
-        return await asyncio.to_thread(_native_audio_call_consent)
-    request = {"done": threading.Event(), "accepted": False}
-    _AUDIO_UI_REQUESTS.put(request)
-    completed = await asyncio.to_thread(request["done"].wait, timeout_seconds)
-    return bool(completed and request["accepted"])
+    if _AUDIO_CONSENT_CALLBACK is not None:
+        try:
+            result = _AUDIO_CONSENT_CALLBACK()
+            if inspect.isawaitable(result):
+                return bool(await asyncio.wait_for(result, timeout=timeout_seconds))
+            return bool(result)
+        except Exception:
+            log.warning("Desktop UI audio consent prompt failed; falling back to native Windows dialog", exc_info=True)
+    return await asyncio.to_thread(_native_audio_call_consent)
 
 APP_DIR = os.path.join(os.getenv("APPDATA", os.path.expanduser("~")), "RemoteDeskPro")
 os.makedirs(APP_DIR, exist_ok=True)
@@ -169,6 +169,7 @@ if not log.handlers:
 _STATUS_CALLBACK = None
 _CONSENT_CALLBACK = None
 _FILE_CONSENT_CALLBACK = None
+_AUDIO_CONSENT_CALLBACK = None
 _DIAGNOSTICS_CALLBACK = None
 _TELEMETRY_CALLBACK = None
 _WORKFLOW_RECORDER = None
@@ -278,6 +279,10 @@ def set_consent_callback(callback):
 def set_file_consent_callback(callback):
     global _FILE_CONSENT_CALLBACK
     _FILE_CONSENT_CALLBACK = callback
+
+def set_audio_consent_callback(callback):
+    global _AUDIO_CONSENT_CALLBACK
+    _AUDIO_CONSENT_CALLBACK = callback
 
 def set_diagnostics_callback(callback):
     global _DIAGNOSTICS_CALLBACK
@@ -788,8 +793,9 @@ async def run_once(args, stop_event=None):
                 audio_session = None
             await ws.send(json.dumps({"type": "audio_call_hangup"}))
 
-        _start_audio_control_panel(asyncio.get_running_loop(), ui_start_host_audio_call,
-                                   ui_toggle_host_audio_mute, ui_hangup_audio_call)
+        if _AUDIO_CONSENT_CALLBACK is None:
+            _start_audio_control_panel(asyncio.get_running_loop(), ui_start_host_audio_call,
+                                       ui_toggle_host_audio_mute, ui_hangup_audio_call)
         recorder = None
         privacy_banner = None
         telemetry = TelemetryTracker()
@@ -1440,9 +1446,10 @@ async def run_once(args, stop_event=None):
                                         except Exception as exc:
                                             detail = "Workflow replay failed: " + str(exc)[:180]
                                         if streaming.is_set():
-                                            await ws.send(json.dumps({"type":"workflow_replay_status","detail":detail}))
+                                            state = "cancelled" if "stopped" in detail else ("failed" if "failed" in detail else "completed")
+                                            await ws.send(json.dumps({"type":"workflow_replay_status","status":state,"state":state,"workflow_id":workflow_path.stem,"detail":detail}))
                                     workflow_replay_task = asyncio.create_task(execute_workflow_replay(replay_engine, target))
-                                    await ws.send(json.dumps({"type":"workflow_replay_status","detail":"Workflow replay started on the host."}))
+                                    await ws.send(json.dumps({"type":"workflow_replay_status","status":"running","state":"running","workflow_id":target.stem,"detail":f"Replaying {target.name} on the host."}))
                         elif message.get("event") == "privacy_screen":
                             mode = message.get("mode") if message.get("mode") in ("black", "banner") else "black"
                             if message.get("enabled") is True:
