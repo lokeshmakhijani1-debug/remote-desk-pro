@@ -1577,7 +1577,10 @@ def main():
     if not args.device_id and not args.secret:
         log.info("Launching native desktop GUI")
         try:
-            from desktop_app import launch
+            try:
+                from agent.desktop_app import launch
+            except ModuleNotFoundError:
+                from desktop_app import launch
             launch(args.server)
         except Exception:
             log.exception("Native desktop GUI startup failed")
