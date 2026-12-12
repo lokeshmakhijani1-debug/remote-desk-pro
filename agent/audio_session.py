@@ -562,11 +562,12 @@ class AudioSession:
         if self.microphone is not None:
             self.microphone.stop()
             self.microphone = None
-        if self.pc is not None:
+        pc, self.pc = self.pc, None
+        if pc is not None:
             try:
-                await self.pc.close()
+                await pc.close()
             except Exception:
                 log.debug("WebRTC peer close failed", exc_info=True)
-            self.pc = None
+            await asyncio.sleep(0.05)
         self._close_output()
         self._pending_candidates.clear()
