@@ -129,7 +129,7 @@ def resolve_target(step: dict[str, Any], screen_size: tuple[int,int],
     if anchor.get("name") or anchor.get("role"): tiers.append("uia")
     if anchor.get("text"): tiers.append("ocr")
     if anchor.get("template_png"): tiers.append("template")
-    if anchor.get("vision_prompt"): tiers.append("vision")
+    if anchor or step.get("intent"): tiers.append("vision")
     tiers.append("relative")
     if strategy: tiers=[strategy]
     attempts=[]
@@ -147,6 +147,13 @@ def resolve_target(step: dict[str, Any], screen_size: tuple[int,int],
                     try: from vision import locate as vision_resolver
                     except ModuleNotFoundError: from agent.vision import locate as vision_resolver
                 point=vision_resolver(anchor["vision_prompt"],screen_size)
+            elif tier=="vision":
+                # Ollama by default; cloud providers only when RDP_VISION_PROVIDER selects one.
+                try: from agent.llm_provider import VisionProvider
+                except ModuleNotFoundError: from llm_provider import VisionProvider
+                found=VisionProvider().resolve_target(step.get("intent") or anchor.get("name") or anchor.get("text") or step.get("action"))
+                if found.get("found") and float(found.get("confidence",0))>=0.65:
+                    point=(round(float(found["x"])*(screen_size[0]-1)),round(float(found["y"])*(screen_size[1]-1)))
         except Exception:
             point=None
         attempts.append(tier)

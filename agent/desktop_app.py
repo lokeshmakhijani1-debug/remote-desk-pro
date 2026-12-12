@@ -755,3 +755,6 @@ def launch(server=None):
         DesktopApp(server).run()
     finally:
         _release_single_instance()
+
+if __name__ == "__main__":
+    launch()

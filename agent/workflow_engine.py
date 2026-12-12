@@ -298,7 +298,7 @@ class WorkflowReplayEngine:
                batch_records:list[dict[str,Any]]|None=None, csv_text:str|None=None, workflow_id:Any=None,
                run_id:str|None=None, checkpoint_path:Path|None=None, resume:bool=False,
                resume_event=None, status_callback=None, human_detector=None,
-               click_verifier=None, vision_resolver=None, verifier=None, extractor=None)->dict[str,Any]:
+               click_verifier=None, vision_resolver=None, verifier=None, extractor=None, action_verifier=None)->dict[str,Any]:
         target=Path(path) if path else self.latest()
         if target is None or not target.is_file():
             raise FileNotFoundError('No saved workflow was found.')
@@ -378,6 +378,9 @@ class WorkflowReplayEngine:
                     try:
                         if version==2: step=workflow_schema.runtime_step(step)
                         outcome=self._run_step(step,index,st)
+                        if outcome is None and action_verifier is not None and step.get('action')!='mouse_down':
+                            if not action_verifier(step,None,None):
+                                st.warnings.append(f'Post-action verification failed at step {index+1}')
                         if outcome is None and isinstance(step.get('verify'),dict):
                             if not verification.wait_verify(step['verify'],verifier,cancel_event):
                                 outcome='Verification failed'
@@ -455,6 +458,7 @@ class WorkflowReplayEngine:
         if any(tier!='vision' for tier in tiers) and not wait_for_target_stability(step,st.size,bounds,
                 timeout,uia_resolver=st.uia,ocr_resolver=st.ocr):
             st.adaptations.append({'step':index+1,'strategy':'anchor_wait_timeout'})
+        if (anchor or step.get('intent')) and 'vision' not in tiers:tiers.append('vision')
         if 'x' in step and 'y' in step:tiers.append('relative')
         last_error=None; attempts=[]
         for attempt,strategy in enumerate(tiers):
@@ -475,6 +479,20 @@ class WorkflowReplayEngine:
             except Exception as exc:
                 last_error=exc
         return 'Click failed: '+str(last_error or 'target unresolved')[:120]
+
+    def _drag(self,step,bounds,st)->str|None:
+        values=(step.get('start_x',step.get('x')),step.get('start_y',step.get('y')),step.get('end_x'),step.get('end_y'))
+        if not all(isinstance(v,(int,float)) and math.isfinite(v) and 0<=v<=1 for v in values):
+            return 'Invalid drag coordinates'
+        button=step.get('button','left')
+        if button not in {'left','middle','right'}:return 'Unsupported mouse button'
+        left,top,right,bottom=(0,0,st.size[0]-1,st.size[1]-1)
+        if bounds and step.get('coordinate_mode')=='window':left,top,right,bottom=bounds
+        sx,sy,ex,ey=(round(a+v*(b-a)) for v,a,b in zip(values,(left,top,left,top),(right,bottom,right,bottom)))
+        seconds=max(0.0,min(5.0,float(step.get('duration_ms',300))/1000))
+        st.gui.moveTo(sx,sy)
+        st.gui.dragTo(ex,ey,duration=seconds,button=button)
+        return None
 
     def _run_step(self,step,index,st)->str|None:
         '''Run one step. Return None on success, 'cancelled', or a failure reason.'''
@@ -533,6 +551,10 @@ class WorkflowReplayEngine:
             button=step.get('button','left')
             if button not in {'left','middle','right'}:return 'Unsupported mouse button'
             return self._click(step,index,bounds,st,button)
+        if action in {'drag','mouse_drag'}:
+            return self._drag(step,bounds,st)
+        if action in {'hotkey','key_combo'}:
+            gui.hotkey(*workflow_schema.shortcut_keys(step.get('keys',step.get('key'))));return None
         if action=='mouse_move':
             resolved=self._resolve(step,bounds,st)
             if resolved.get('strategy')=='unresolved':return 'Target unresolved'
