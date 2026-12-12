@@ -347,6 +347,7 @@ class AudioSession:
         self._pending_candidates = []
         self._playback_tasks = set()
         self._output = None
+        self._output_lock = threading.RLock()
         self._sounddevice = None
         self._muted = False
         self._input_device = None
@@ -500,6 +501,10 @@ class AudioSession:
                 break
 
     def _write_output(self, samples):
+        with self._output_lock:
+            return self._write_output_locked(samples)
+
+    def _write_output_locked(self, samples):
         import numpy as np
         candidates = list(self._output_device_candidates or [self._output_device, None])
         if self._output_device is not None and self._output_device not in candidates:
@@ -536,6 +541,10 @@ class AudioSession:
         log.warning("No usable speaker endpoint; incoming audio is being discarded: %s", last_error)
 
     def _close_output(self):
+        with self._output_lock:
+            return self._close_output_locked()
+
+    def _close_output_locked(self):
         output, self._output = self._output, None
         if output is not None:
             try:

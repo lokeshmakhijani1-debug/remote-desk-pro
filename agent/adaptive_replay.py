@@ -4,6 +4,42 @@ import difflib
 import time
 from typing import Any, Callable
 
+def load_pytesseract():
+    '''Import pytesseract and point it at a Windows Tesseract install that is not on PATH.'''
+    import os
+    import shutil
+    import pytesseract
+    engine = getattr(pytesseract, 'pytesseract', None)
+    if os.name == 'nt' and engine is not None and not shutil.which(engine.tesseract_cmd):
+        roots = [os.getenv('ProgramFiles'), os.getenv('ProgramFiles(x86)'),
+                 os.path.join(os.getenv('LOCALAPPDATA', ''), 'Programs')]
+        candidates = [os.getenv('TESSERACT_CMD')] + [
+            os.path.join(root, 'Tesseract-OCR', 'tesseract.exe') for root in roots if root]
+        for candidate in candidates:
+            if candidate and os.path.isfile(candidate):
+                engine.tesseract_cmd = candidate
+                break
+    return pytesseract
+
+def runtime_capabilities() -> dict[str, bool]:
+    '''Report which optional replay tiers can actually run on this host.'''
+    import importlib
+    import shutil
+    found = {}
+    for name, module in (('uia', 'pywinauto'), ('template', 'cv2')):
+        try:
+            importlib.import_module(module)
+            found[name] = True
+        except Exception:
+            found[name] = False
+    try:
+        engine = load_pytesseract().pytesseract.tesseract_cmd
+        found['ocr'] = bool(shutil.which(engine))
+    except Exception:
+        found['ocr'] = False
+    found['captcha_detection'] = found['uia'] or found['ocr']
+    return found
+
 def _uia_anchor(anchor: dict[str, Any], window_bounds=None):
     if not anchor.get("name") and not anchor.get("role"):
         return None
@@ -36,7 +72,7 @@ def _ocr_anchor(anchor: dict[str, Any]):
         return None
     try:
         import pyautogui
-        import pytesseract
+        pytesseract = load_pytesseract()
         from pytesseract import Output
         data = pytesseract.image_to_data(pyautogui.screenshot(), output_type=Output.DICT)
         groups: dict[tuple[int,int,int], list[int]] = {}
@@ -86,14 +122,14 @@ def resolve_target(step: dict[str, Any], screen_size: tuple[int,int],
                    window_bounds: tuple[int,int,int,int] | None = None, *,
                    uia_resolver: Callable[[dict[str,Any],Any],Any] | None = None,
                    ocr_resolver: Callable[[dict[str,Any]],Any] | None = None,
+                   vision_resolver: Callable[[str,Any],Any] | None = None,
                    strategy: str | None = None) -> dict[str,Any]:
     anchor = step.get("anchor") if isinstance(step.get("anchor"),dict) else {}
     tiers=[]
     if anchor.get("name") or anchor.get("role"): tiers.append("uia")
     if anchor.get("text"): tiers.append("ocr")
     if anchor.get("template_png"): tiers.append("template")
-    if anchor or step.get("intent"):
-        tiers.append("vision")
+    if anchor.get("vision_prompt"): tiers.append("vision")
     tiers.append("relative")
     if strategy: tiers=[strategy]
     attempts=[]
@@ -106,14 +142,11 @@ def resolve_target(step: dict[str, Any], screen_size: tuple[int,int],
                 point=(ocr_resolver or _ocr_anchor)(anchor)
             elif tier=="template" and anchor.get("template_png"):
                 point=_template_anchor(anchor,screen_size)
-            elif tier=="vision":
-                try:
-                    from agent.llm_provider import VisionProvider
-                except ModuleNotFoundError:
-                    from llm_provider import VisionProvider
-                vision=VisionProvider().resolve_target(step.get("intent") or anchor.get("name") or anchor.get("text") or step.get("action"))
-                if vision.get("found") and float(vision.get("confidence",0)) >= 0.65:
-                    point=(round(float(vision["x"])*(screen_size[0]-1)),round(float(vision["y"])*(screen_size[1]-1)))
+            elif tier=="vision" and anchor.get("vision_prompt"):
+                if vision_resolver is None:
+                    try: from vision import locate as vision_resolver
+                    except ModuleNotFoundError: from agent.vision import locate as vision_resolver
+                point=vision_resolver(anchor["vision_prompt"],screen_size)
         except Exception:
             point=None
         attempts.append(tier)
@@ -123,7 +156,7 @@ def resolve_target(step: dict[str, Any], screen_size: tuple[int,int],
             sw,sh=max(1,int(screen_size[0])),max(1,int(screen_size[1]))
             x=max(0.0,min(1.0,float(step.get("x",0))))
             y=max(0.0,min(1.0,float(step.get("y",0))))
-            if window_bounds:
+            if window_bounds and step.get("coordinate_mode") != "screen":
                 left,top,right,bottom=window_bounds
                 if right>left and bottom>top:
                     return {"x":round(left+x*(right-left)),"y":round(top+y*(bottom-top)),"strategy":"relative","attempts":attempts}
@@ -199,7 +232,8 @@ def dismiss_common_popups(window_bounds=None) -> bool:
                 except Exception: continue
     except Exception: pass
     try:
-        import pyautogui, pytesseract
+        import pyautogui
+        pytesseract = load_pytesseract()
         from pytesseract import Output
         data=pytesseract.image_to_data(pyautogui.screenshot(),output_type=Output.DICT)
         for i,token in enumerate(data.get("text",[])):
@@ -215,7 +249,8 @@ def detect_human_intervention() -> str | None:
     """Detect CAPTCHA/OTP challenges without attempting to solve them."""
     terms=("captcha","verify you are human","enter otp","enter verification code","two-factor","two factor authentication")
     try:
-        import pyautogui, pytesseract
+        import pyautogui
+        pytesseract = load_pytesseract()
         text=str(pytesseract.image_to_string(pyautogui.screenshot())).casefold()
         for term in terms:
             if term in text: return term
@@ -240,18 +275,6 @@ def dismiss_known_popups(handler: Callable[[],bool] | None) -> bool:
         return bool(handler())
     except Exception:
         return False
-
-def clear_input_and_verify(control, key_sender: Callable[[],None], focus_verifier: Callable[[],bool]) -> bool:
-    """Focus an accessibility Edit control, send Ctrl+A, and verify focus remains on it."""
-    if control is None:
-        return False
-    try:
-        control.set_focus()
-        key_sender()
-        return bool(focus_verifier())
-    except Exception:
-        return False
-
 
 def clear_input_and_verify(control, key_sender: Callable[[],None], focus_verifier: Callable[[],bool] | None = None) -> bool:
     """Focus current UIA control, send Ctrl+A, then verify focus remains."""

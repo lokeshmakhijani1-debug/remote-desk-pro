@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-import asyncio, json, logging, secrets, time, math, os
+import asyncio, json, logging, secrets, time, math, os, re
 from urllib.parse import urlsplit
 from collections import defaultdict
 from pathlib import Path
@@ -333,7 +333,7 @@ def audit_logs(authorization: str | None = Header(default=None), db: Session = D
 
 def _validate_workflow_steps(steps: list[dict[str, Any]], allow_browser_host_actions: bool = False,
                             allow_runtime_text: bool = False) -> None:
-    allowed_actions = {"mouse_down", "key_down", "key_up", "mouse_scroll", "clear_input", "checkpoint"}
+    allowed_actions = {"mouse_down", "key_down", "key_up", "mouse_scroll", "clear_input", "checkpoint", "paste_text", "shortcut"}
     if allow_browser_host_actions:
         allowed_actions.update({"mouse_move", "text"})
     if allow_runtime_text:
@@ -376,11 +376,41 @@ def _validate_workflow_steps(steps: list[dict[str, Any]], allow_browser_host_act
 
 
 def _private_workflow_payload(source: dict[str, Any]) -> dict[str, Any]:
-    if not isinstance(source, dict) or source.get("schema_version") != 1:
+    if not isinstance(source, dict) or type(source.get("schema_version", 1)) is not int or source.get("schema_version", 1) not in (1, 2):
         raise HTTPException(422, "Unsupported workflow schema")
     steps = source.get("steps")
     if not isinstance(steps, list) or not steps or len(steps) > 10000:
         raise HTTPException(422, "Workflow must contain between 1 and 10000 steps")
+    if source.get("schema_version", 1) == 2:
+        if source.get("coordinate_space", "normalized_0_to_1") != "normalized_0_to_1":
+            raise HTTPException(422, "Invalid workflow coordinate space")
+        allowed = {"click", "text", "paste", "key", "shortcut", "scroll", "mouse_move", "clear_input", "extract", "wait", "pause_captcha"}
+        for step in steps:
+            if not isinstance(step, dict) or step.get("action") not in allowed:
+                raise HTTPException(422, "Unsupported V2 workflow action")
+            opt_in = step.get("text_opt_in", False)
+            if type(opt_in) is not bool:
+                raise HTTPException(422, "text_opt_in must be boolean")
+            value = step.get("value", step.get("text"))
+            if step["action"] in {"text", "paste"} and (opt_in is not True or not isinstance(value, str) or not 0 < len(value) <= 10000):
+                raise HTTPException(422, "V2 text requires explicit text_opt_in")
+            if step["action"] == "extract":
+                name = str(step.get("extract_to", ""))
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name) or any(word in name.lower() for word in ("password", "secret", "token", "key")):
+                    raise HTTPException(422, "Invalid extraction variable")
+            target = step.get("target", {})
+            if not isinstance(target, dict) or set(target) - {"uia", "ocr", "template", "vision_prompt", "coordinates", "coordinate_mode"}:
+                raise HTTPException(422, "Invalid V2 target")
+            if target.get("coordinate_mode", "window") not in {"window", "screen"}:
+                raise HTTPException(422, "Invalid V2 coordinate mode")
+            point = target.get("coordinates")
+            if point is not None and (not isinstance(point, dict) or any(type(point.get(k)) not in (int, float) or not math.isfinite(point[k]) or not 0 <= point[k] <= 1 for k in ("x", "y"))):
+                raise HTTPException(422, "V2 coordinates must be normalized")
+            verify = step.get("verify")
+            if verify is not None and (not isinstance(verify, dict) or verify.get("type") not in {"uia", "ocr", "template", "window_title", "url"} or not isinstance(verify.get("expected"), str) or not 0 < len(verify["expected"]) <= 90000):
+                raise HTTPException(422, "Invalid V2 verification condition")
+            if verify is not None and (type(verify.get("timeout_ms", 5000)) is not int or not 0 <= verify.get("timeout_ms", 5000) <= 120000):
+                raise HTTPException(422, "Invalid V2 verification timeout")
     try:
         encoded = json.dumps(source, ensure_ascii=False, separators=(",", ":"))
     except (TypeError, ValueError):
@@ -398,13 +428,14 @@ def _private_workflow_payload(source: dict[str, Any]) -> dict[str, Any]:
         elif isinstance(value, list):
             for item in value: inspect(item)
     inspect(source)
-    _validate_workflow_steps(steps, allow_browser_host_actions=browser_host_workflow, allow_runtime_text=True)
+    if source.get("schema_version", 1) == 1:
+        _validate_workflow_steps(steps, allow_browser_host_actions=browser_host_workflow, allow_runtime_text=True)
     clean = json.loads(encoded)
     clean["name"] = " ".join(str(clean.get("name") or "Untitled workflow").split())[:120] or "Untitled workflow"
     clean["tags"] = [str(tag).strip()[:32] for tag in clean.get("tags", [])[:12] if str(tag).strip()] if isinstance(clean.get("tags"), list) else []
     clean["notes"] = str(clean.get("notes") or "").strip()[:1000]
     clean["is_public"] = False
-    clean["privacy"] = {"typed_text_recorded": browser_host_workflow and any(step.get("action") == "text" for step in steps), "clipboard_recorded": False, "local_only": True}
+    clean["privacy"] = {"typed_text_recorded": (browser_host_workflow and any(step.get("action") == "text" for step in steps)) or any((step.get("action") in {"text", "paste"} and step.get("text_opt_in") is True) for step in steps), "clipboard_recorded": False, "local_only": True}
     return clean
 
 

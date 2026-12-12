@@ -41,11 +41,13 @@ _RESTART_REQUESTED = False
 from io import BytesIO
 try:
     from workflow_engine import WorkflowRecorder, WorkflowReplayEngine
-    from adaptive_replay import dismiss_common_popups
+    from adaptive_replay import dismiss_common_popups, runtime_capabilities
+    import workflow_schema
     from telemetry import TelemetryTracker
 except ModuleNotFoundError:
     from agent.workflow_engine import WorkflowRecorder, WorkflowReplayEngine
-    from agent.adaptive_replay import dismiss_common_popups
+    from agent.adaptive_replay import dismiss_common_popups, runtime_capabilities
+    from agent import workflow_schema
     from agent.telemetry import TelemetryTracker
 
 HOST_WS_PING_INTERVAL_SECONDS = 20
@@ -57,14 +59,74 @@ _AUDIO_UI_READY = threading.Event()
 
 
 def _start_audio_control_panel(loop, call_callback, mute_callback, hangup_callback):
-    """Keep Tk single-threaded; the desktop app owns the only Tk mainloop.
+    """Run a small Windows Tk control surface; callbacks are marshalled to the agent loop."""
+    def run_ui():
+        try:
+            import tkinter as tk
+            root = tk.Tk()
+            root.title("Remote Desk Pro · Audio Call")
+            root.geometry("310x150")
+            root.resizable(False, False)
+            root.attributes("-topmost", True)
+            root.configure(bg="#f3f6fa")
+            tk.Label(root, text="REMOTE AUDIO", bg="#f3f6fa", fg="#25364d",
+                     font=("Segoe UI", 10, "bold")).pack(pady=(12, 4))
+            status = tk.StringVar(value="Ready for an approved viewer")
+            tk.Label(root, textvariable=status, bg="#f3f6fa", fg="#52637a",
+                     wraplength=280).pack(pady=3)
+            def schedule(callback):
+                loop.call_soon_threadsafe(lambda: asyncio.create_task(callback()))
+            row = tk.Frame(root, bg="#f3f6fa")
+            row.pack(pady=8)
+            tk.Button(row, text="Call Phone", command=lambda: schedule(call_callback),
+                      bg="#087d65", fg="white", relief="flat").pack(side="left", padx=4)
+            tk.Button(row, text="Mute / Unmute", command=lambda: schedule(mute_callback),
+                      relief="solid").pack(side="left", padx=4)
+            tk.Button(row, text="Hang Up", command=lambda: schedule(hangup_callback),
+                      bg="#fff1f0", fg="#b42318", relief="flat").pack(side="left", padx=4)
+            def poll_requests():
+                try:
+                    request = _AUDIO_UI_REQUESTS.get_nowait()
+                except queue.Empty:
+                    request = None
+                if request is not None:
+                    try:
+                        import winsound
+                        winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+                    except Exception:
+                        try: root.bell()
+                        except Exception: pass
+                    dialog = tk.Toplevel(root)
+                    dialog.title("Incoming audio call")
+                    dialog.geometry("330x150")
+                    dialog.resizable(False, False)
+                    dialog.attributes("-topmost", True)
+                    dialog.transient(root)
+                    dialog.grab_set()
+                    tk.Label(dialog, text="Your phone is requesting an audio call.",
+                             font=("Segoe UI", 10, "bold"), wraplength=290).pack(pady=(22, 12))
+                    buttons = tk.Frame(dialog)
+                    buttons.pack()
+                    def finish(accepted):
+                        request["accepted"] = bool(accepted)
+                        request["done"].set()
+                        try: dialog.grab_release()
+                        except Exception: pass
+                        dialog.destroy()
+                        status.set("Call accepted" if accepted else "Call declined")
+                    tk.Button(buttons, text="Accept", command=lambda: finish(True),
+                              bg="#087d65", fg="white", relief="flat", width=12).pack(side="left", padx=8)
+                    tk.Button(buttons, text="Reject", command=lambda: finish(False),
+                              bg="#fff1f0", fg="#b42318", relief="flat", width=12).pack(side="left", padx=8)
+                    dialog.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+                root.after(150, poll_requests)
+            root.after(150, poll_requests)
+            _AUDIO_UI_READY.set()
+            root.mainloop()
+        except Exception:
+            log.warning("Audio call desktop controls could not be opened", exc_info=True)
+    threading.Thread(target=run_ui, name="RemoteDeskAudioUI", daemon=True).start()
 
-    A second Tk interpreter on a worker thread can crash Python inside tcl86t.dll
-    on affected Windows builds when a viewer session becomes live. Use the native
-    Windows consent dialog below instead of creating another Tk root.
-    """
-    _AUDIO_UI_READY.clear()
-    log.info("Audio controls use native Windows consent; secondary Tk panel disabled")
 
 def _native_audio_call_consent():
     """Fallback prompt for Windows hosts where Tk cannot create an interactive window."""
@@ -165,7 +227,7 @@ def acquire_single_instance():
     kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
     ctypes.set_last_error(0)
-    handle = kernel32.CreateMutexW(None, True, r"Global\RemoteDeskProAgentMutex")
+    handle = kernel32.CreateMutexW(None, True, r"Global\RemoteDeskProAgentMutexV2")
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
     if ctypes.get_last_error() == 183:
@@ -243,7 +305,7 @@ def set_workflow_recording_requested(enabled: bool):
 def _sync_workflow_recording_state():
     if _WORKFLOW_RECORDER is not None:
         try:
-            _WORKFLOW_RECORDER.set_enabled(bool(_WORKFLOW_RECORD_REQUESTED))
+            _WORKFLOW_RECORDER.set_enabled(bool(_WORKFLOW_RECORD_REQUESTED and _PRIVACY_SCREEN_ACTIVE))
         except Exception:
             log.exception("Semantic workflow recorder state update failed")
 
@@ -737,15 +799,18 @@ async def run_once(args, stop_event=None):
         workflow_replay_task = None
         workflow_replay_cancel = threading.Event()
         workflow_resume_event = threading.Event()
+        audio_offer_task = None
+        audio_pending_ice = []
         workflow_resume_event.set()
         host_event_loop = asyncio.get_running_loop()
-        def report_workflow_status(state, detail):
+        def report_workflow_status(state, detail, workflow_id=None, run_id=None):
             try:
                 asyncio.run_coroutine_threadsafe(
-                    ws.send(json.dumps({"type":"workflow_replay_status","status":state,"detail":detail})),
+                    ws.send(json.dumps({'type': 'workflow_replay_status', 'status': state, 'detail': detail,
+                                        'workflow_id': workflow_id, 'run_id': run_id, 'state': state})),
                     host_event_loop)
             except Exception:
-                log.debug("Workflow status notification could not be delivered", exc_info=True)
+                log.debug('Workflow status notification could not be delivered', exc_info=True)
         heartbeat_elapsed = 0
         async def report_latency():
             nonlocal heartbeat_elapsed
@@ -816,9 +881,7 @@ async def run_once(args, stop_event=None):
         recording_timer_task = None
         recording_reason = None
 
-        recording_action_lock = asyncio.Lock()
-
-        async def _apply_recording_action(action: str, settings: dict | None = None):
+        async def apply_recording_action(action: str, settings: dict | None = None):
             nonlocal recorder, recording_timer_task, recording_reason
             global _ACTIVE_SESSION_RECORDER
             if action in ("stop", "privacy_stop"):
@@ -834,19 +897,6 @@ async def run_once(args, stop_event=None):
                     await asyncio.to_thread(current.stop)
                     if _ACTIVE_SESSION_RECORDER is current:
                         _ACTIVE_SESSION_RECORDER = None
-                    # Finalized mobile MP4 + event sidecar now automatically becomes a local workflow.
-                    try:
-                        try:
-                            from agent.workflow_engine import convert_session_recording_to_workflow
-                        except ModuleNotFoundError:
-                            from workflow_engine import convert_session_recording_to_workflow
-                        generated = await asyncio.to_thread(convert_session_recording_to_workflow, current.path.name)
-                        if _WORKFLOW_RECORDER is not None:
-                            _WORKFLOW_RECORDER.last_saved = generated
-                        log.info("Session recording converted to workflow path=%s", generated.name)
-                        await ws.send(json.dumps({"type":"workflow_replay_status","status":"recording_converted","detail":"Recording automatically converted to a local workflow: "+generated.name}))
-                    except Exception:
-                        log.exception("Automatic recording-to-workflow conversion failed file=%s", current.path.name)
                     await ws.send(json.dumps({"type": "recording_status", "active": False, "reason": None,
                                               "detail": "Privacy security recording finalized locally." if previous_reason == "privacy" else "Recording saved locally."}))
                 elif recorder is not None and recorder.is_alive:
@@ -868,7 +918,8 @@ async def run_once(args, stop_event=None):
                 start_recorder_once,
                 recorder,
                 lambda: SessionRecorder(args.device_id, viewer_id, max_duration_seconds=max_duration,
-                                        retention_count=keep_last, max_storage_mb=storage_mb),
+                                        retention_count=keep_last, max_storage_mb=storage_mb,
+                                        text_opt_in=options.get('text_opt_in') is True),
             )
             if not started_new:
                 await ws.send(json.dumps({"type": "recording_status", "active": True,
@@ -890,16 +941,6 @@ async def run_once(args, stop_event=None):
 
             recording_timer_task = asyncio.create_task(auto_stop(candidate))
 
-        async def apply_recording_action(action: str, settings: dict | None = None):
-            # Serialize relay and privacy-triggered start/stop requests.
-            async with recording_action_lock:
-                log.info("Recording command received action=%s source=relay", action)
-                try:
-                    await _apply_recording_action(action, settings)
-                except Exception:
-                    log.exception("Recording command failed action=%s", action)
-                    raise
-
         async def consume_recording_commands():
             while True:
                 try:
@@ -912,7 +953,6 @@ async def run_once(args, stop_event=None):
         if stop_event is not None:
             async def close_on_stop():
                 await asyncio.to_thread(stop_event.wait)
-                log.warning("Host stop event received; desktop application requested agent shutdown")
                 try:
                     await ws.send(json.dumps({"type":"host_disconnected"}))
                 except Exception:
@@ -962,7 +1002,7 @@ async def run_once(args, stop_event=None):
                     else:
                         await ws.send(json.dumps({"type":"host_denied"}))
                         set_status("Connection denied by host")
-                elif message.get("type") == "workflow_resume":
+                elif message.get('type') == 'workflow_resume' and streaming.is_set():
                     workflow_resume_event.set()
                     if workflow_replay_task is not None and not workflow_replay_task.done():
                         await ws.send(json.dumps({"type":"workflow_replay_status","status":"resumed","detail":"Workflow resume signal received."}))
@@ -971,7 +1011,7 @@ async def run_once(args, stop_event=None):
                             resume_workflow_id = int(message.get("workflow_id", 0))
                             resume_run_id = str(message.get("run_id", ""))[:80]
                             replay_engine = WorkflowReplayEngine()
-                            resume_target = replay_engine.root / ("workflow_remote_" + str(resume_workflow_id) + ".json")
+                            resume_target = workflow_schema.remote_workflow_path(replay_engine.root, resume_workflow_id, resume_run_id)
                             if resume_workflow_id <= 0 or not resume_run_id or not resume_target.is_file():
                                 raise ValueError("No matching interrupted workflow was found on this host.")
                             workflow_replay_cancel.clear()
@@ -979,24 +1019,21 @@ async def run_once(args, stop_event=None):
                             resume_batch = message.get("batch_records") if isinstance(message.get("batch_records"), list) else None
                             resume_csv = message.get("csv_data") if isinstance(message.get("csv_data"), str) else None
                             async def execute_resumed_workflow(engine, workflow_path, wid, rid, vars_data, rows_data, csv_data):
+                                result = {}
                                 try:
                                     result = await asyncio.to_thread(
                                         engine.replay, workflow_path, cancel_event=workflow_replay_cancel,
                                         popup_handler=dismiss_common_popups, variables=vars_data,
                                         batch_records=rows_data, csv_text=csv_data, workflow_id=wid,
                                         run_id=rid, resume=True, resume_event=workflow_resume_event,
-                                        status_callback=report_workflow_status)
-                                    detail = "Workflow resumed: " + str(int(result.get("executed", 0))) + " steps."
-                                    if result.get("cancelled"):
-                                        detail = "Workflow resume stopped after " + str(int(result.get("executed", 0))) + " steps."
+                                        status_callback=lambda s, d: report_workflow_status(s, d, wid, rid))
+                                    detail = workflow_schema.describe_result(result)
                                 except Exception as exc:
-                                    detail = "Workflow resume failed: " + str(exc)[:180]
-                                    result = {}
-                                finally:
-                                    if not result.get("cancelled", False):
-                                        workflow_path.unlink(missing_ok=True)
+                                    detail = 'Workflow resume failed: ' + str(exc)[:180]
+                                workflow_schema.cleanup_after_replay(workflow_path, result)
                                 if streaming.is_set():
-                                    await ws.send(json.dumps({"type":"workflow_replay_status","detail":detail}))
+                                    await ws.send(json.dumps({'type': 'workflow_replay_status', 'detail': detail, 'workflow_id': wid,
+                                                              'run_id': rid, 'status': result.get('status', 'failed')}))
                             workflow_replay_task = asyncio.create_task(execute_resumed_workflow(
                                 replay_engine, resume_target, resume_workflow_id, resume_run_id,
                                 resume_variables, resume_batch, resume_csv))
@@ -1007,115 +1044,112 @@ async def run_once(args, stop_event=None):
                     try:
                         workflow_id = int(message.get("workflow_id", 0))
                         workflow = message.get("workflow")
-                        allowed_actions = {"mouse_down", "key_down", "key_up", "mouse_scroll", "clear_input", "checkpoint", "paste_text"}
-                        steps = workflow.get("steps") if isinstance(workflow, dict) else None
-                        if (workflow_id <= 0 or workflow.get("schema_version") != 1
-                                or workflow.get("coordinate_space") != "normalized_0_to_1"
-                                or not isinstance(steps, list) or not 1 <= len(steps) <= 10000
-                                or any(not isinstance(step, dict) or step.get("action") not in allowed_actions
-                                       for step in steps)):
-                            raise ValueError("Saved workflow payload failed host validation")
+                        if workflow_id <= 0:
+                            raise ValueError('Saved workflow payload failed host validation')
+                        workflow_schema.validate_host_workflow(workflow)
                         replay_engine = WorkflowReplayEngine()
                         replay_engine.root.mkdir(parents=True, exist_ok=True)
-                        logging.getLogger("remote-desk-agent.workflow").info(
-                            "workflow replay accepted workflow_id=%s steps=%s coordinate_space=%s",
-                            workflow_id, len(steps), workflow.get("coordinate_space"))
-                        target = replay_engine.root / ("workflow_remote_" + str(workflow_id) + ".json")
-                        temporary = target.with_suffix(".json.tmp")
-                        temporary.write_text(json.dumps(workflow, ensure_ascii=False), encoding="utf-8")
-                        os.replace(temporary, target)
+                        runtime_run_id = str(message.get("run_id") or __import__("secrets").token_urlsafe(18))[:80]
+                        target = workflow_schema.remote_workflow_path(replay_engine.root, workflow_id, runtime_run_id)
                         if workflow_replay_task is not None and not workflow_replay_task.done():
-                            await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "A host workflow replay is already running."}))
-                            target.unlink(missing_ok=True)
+                            await ws.send(json.dumps({'type': 'workflow_replay_status', 'detail': 'A host workflow replay is already running.', 'workflow_id': workflow_id, 'run_id': runtime_run_id, 'status': 'rejected'}))
                         else:
+                            runtime_resume = bool(message.get("resume", False))
+                            if runtime_resume:
+                                if not target.is_file():
+                                    raise ValueError('The original run workflow file is unavailable for resume.')
+                            else:
+                                # Exclusive creation prevents duplicate run IDs from replacing an active or resumable workflow.
+                                with target.open('x', encoding='utf-8') as workflow_file:
+                                    json.dump(workflow, workflow_file, ensure_ascii=False)
                             workflow_replay_cancel.clear()
                             workflow_resume_event.set()
                             runtime_variables = message.get("variables") if isinstance(message.get("variables"), dict) else {}
                             runtime_batch_records = message.get("batch_records") if isinstance(message.get("batch_records"), list) else None
                             runtime_csv_data = message.get("csv_data") if isinstance(message.get("csv_data"), str) else None
-                            runtime_run_id = message.get("run_id")
-                            runtime_resume = bool(message.get("resume", False))
-                            async def execute_saved_workflow(engine, workflow_path, variables, batch_records, csv_data, run_id, resume):
+                            async def execute_saved_workflow(engine, workflow_path, variables, batch_records, csv_data, run_id, resume, wid=workflow_id):
+                                result = {}
                                 try:
                                     result = await asyncio.to_thread(
                                         engine.replay, workflow_path, cancel_event=workflow_replay_cancel,
                                         popup_handler=dismiss_common_popups,
                                         variables=variables, batch_records=batch_records, csv_text=csv_data,
-                                        workflow_id=workflow_id, run_id=run_id, resume=resume,
-                                        resume_event=workflow_resume_event, status_callback=report_workflow_status)
-                                    if result.get("cancelled"):
-                                        terminal_status = "stopped"
-                                        detail = "Workflow replay stopped after " + str(int(result.get("executed", 0))) + " steps."
-                                    else:
-                                        terminal_status = "completed"
-                                        detail = "Workflow replayed: " + str(int(result.get("executed", 0))) + "/" + str(int(result.get("steps", 0))) + " steps."
-                                    if result.get("warnings"):
-                                        detail += " (" + str(len(result["warnings"])) + " warnings)"
+                                        workflow_id=wid, run_id=run_id, resume=resume, resume_event=workflow_resume_event,
+                                        status_callback=lambda s, d: report_workflow_status(s, d, wid, run_id))
+                                    detail = workflow_schema.describe_result(result)
                                 except Exception as exc:
-                                    terminal_status = "failed"
-                                    logging.getLogger("remote-desk-agent.workflow").exception(
-                                        "workflow replay failed workflow_id=%s run_id=%s", workflow_id, run_id)
-                                    detail = "Workflow replay failed: " + str(exc)[:180]
-                                finally:
-                                    if not locals().get("result", {}).get("cancelled", False):
-                                        workflow_path.unlink(missing_ok=True)
+                                    detail = 'Workflow replay failed: ' + str(exc)[:180]
+                                workflow_schema.cleanup_after_replay(workflow_path, result)
                                 if streaming.is_set():
-                                    logging.getLogger("remote-desk-agent.workflow").info("workflow replay terminal status=%s workflow_id=%s run_id=%s detail=%s", terminal_status, workflow_id, run_id, detail)
-                                    await ws.send(json.dumps({"type": "workflow_replay_status", "status": terminal_status, "detail": detail}))
+                                    await ws.send(json.dumps({'type': 'workflow_replay_status', 'detail': detail, 'workflow_id': wid,
+                                                              'run_id': run_id, 'status': result.get('status', 'failed')}))
                             workflow_replay_task = asyncio.create_task(execute_saved_workflow(
                                 replay_engine, target, runtime_variables, runtime_batch_records, runtime_csv_data, runtime_run_id, runtime_resume))
-                            log.info("workflow replay task started workflow_id=%s run_id=%s", workflow_id, runtime_run_id)
-                            await ws.send(json.dumps({"type": "workflow_replay_status", "status": "running", "detail": "Saved workflow replay started on the host."}))
+                            await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "Saved workflow replay started on the host."}))
                     except Exception as exc:
-                        log.warning("Saved workflow replay request rejected workflow_id=%s: %s",
-                                    message.get("workflow_id"), exc, exc_info=True)
+                        log.warning("Saved workflow replay request rejected: %s", exc)
                         await ws.send(json.dumps({"type": "workflow_replay_status", "detail": "Workflow replay failed: " + str(exc)[:160]}))
-                elif message.get("type") == "audio_call_offer" and streaming.is_set():
-                    active_audio = audio_session is not None and audio_session.pc is not None and audio_session.pc.connectionState != "closed"
-                    if not active_audio:
-                        accepted = await _request_audio_call_consent()
-                        if not accepted:
-                            await ws.send(json.dumps({"type": "audio_call_rejected", "detail": "The Windows host declined the audio call."}))
-                            continue
-                    try:
-                        if audio_session is None:
-                            audio_session = AudioSession(ws, ice_servers=audio_ice_servers)
-                        await audio_session.accept_offer(message.get("sdp") or {})
-                    except Exception as exc:
-                        log.warning("Host audio negotiation failed; screen sharing remains active: %s", exc)
-                        if audio_session is not None:
-                            await audio_session.close()
-                            audio_session = None
+                elif message.get('type') == 'audio_call_offer' and streaming.is_set():
+                    async def handle_audio_offer(offer):
+                        nonlocal audio_session
+                        active_audio = audio_session is not None and audio_session.pc is not None and audio_session.pc.connectionState != 'closed'
+                        if not active_audio:
+                            accepted = await _request_audio_call_consent()
+                            if not streaming.is_set():
+                                return
+                            if not accepted:
+                                audio_pending_ice.clear()
+                                await ws.send(json.dumps({'type': 'audio_call_rejected', 'detail': 'The Windows host declined the audio call.'}))
+                                return
                         try:
-                            await ws.send(json.dumps({"type": "audio_call_error", "detail": "Host audio could not be started"}))
-                        except Exception:
-                            pass
+                            if audio_session is None:
+                                audio_session = AudioSession(ws, ice_servers=audio_ice_servers)
+                            await audio_session.accept_offer(offer)
+                            while audio_pending_ice:
+                                await audio_session.add_ice_candidate(audio_pending_ice.pop(0))
+                        except Exception as exc:
+                            log.warning('Host audio negotiation failed; screen sharing remains active: ' + str(exc))
+                            if audio_session is not None:
+                                await audio_session.close()
+                                audio_session = None
+                            try:
+                                await ws.send(json.dumps({'type': 'audio_call_error', 'detail': 'Host audio could not be started'}))
+                            except Exception:
+                                pass
+                    if audio_offer_task is None or audio_offer_task.done():
+                        audio_pending_ice.clear()
+                        audio_offer_task = asyncio.create_task(handle_audio_offer(message.get('sdp') or {}))
                 elif message.get("type") == "audio_call_answer" and streaming.is_set():
                     try:
                         if audio_session is not None:
                             await audio_session.accept_answer(message.get("sdp") or {})
                     except Exception:
                         log.warning("Host audio answer could not be applied", exc_info=True)
-                elif message.get("type") == "audio_call_ice" and streaming.is_set():
-                    try:
-                        if audio_session is not None:
-                            await audio_session.add_ice_candidate(message.get("candidate") or {})
-                    except Exception:
-                        log.warning("Host audio ICE candidate rejected; screen sharing remains active", exc_info=True)
+                elif message.get('type') == 'audio_call_ice' and streaming.is_set():
+                    candidate_value = message.get('candidate') or {}
+                    if audio_offer_task and not audio_offer_task.done():
+                        if len(audio_pending_ice) < 100:
+                            audio_pending_ice.append(candidate_value)
+                    else:
+                        try:
+                            if audio_session is not None:
+                                await audio_session.add_ice_candidate(candidate_value)
+                        except Exception:
+                            log.warning('Host audio ICE candidate rejected; screen sharing remains active', exc_info=True)
                 elif message.get("type") == "audio_call_host_mute" and streaming.is_set():
                     if audio_session is not None:
                         audio_session.set_muted(bool(message.get("muted")))
-                elif message.get("type") == "audio_call_rejected":
-                    set_status("Phone viewer declined the host audio call")
-                elif message.get("type") == "audio_call_error":
+                elif message.get('type') == 'audio_call_rejected':
+                    set_status('Phone viewer declined the host audio call')
+                elif message.get('type') in ('audio_call_error', 'audio_call_hangup'):
+                    if audio_offer_task:
+                        audio_offer_task.cancel()
+                    audio_pending_ice.clear()
                     if audio_session is not None:
                         await audio_session.close()
                         audio_session = None
-                    set_status("Audio call ended because the phone could not start audio")
-                elif message.get("type") == "audio_call_hangup":
-                    if audio_session is not None:
-                        await audio_session.close()
-                        audio_session = None
+                    if message.get('type') == 'audio_call_error':
+                        set_status('Audio call ended because the phone could not start audio')
                 elif message.get("type") == "recording_list" and streaming.is_set():
                     try:
                         recordings = await asyncio.to_thread(list_recordings)
@@ -1168,7 +1202,10 @@ async def run_once(args, stop_event=None):
                         log.exception("Explicit recording command failed")
                         await ws.send(json.dumps({"type": "recording_status", "active": False,
                                                   "detail": "Recording command failed: " + str(exc)[:180]}))
-                elif message.get("type") == "viewer_left":
+                elif message.get('type') == 'viewer_left':
+                    if audio_offer_task:
+                        audio_offer_task.cancel()
+                    audio_pending_ice.clear()
                     if audio_session is not None:
                         await audio_session.close()
                         audio_session = None
@@ -1198,11 +1235,14 @@ async def run_once(args, stop_event=None):
                         incoming_file["handle"].close()
                         incoming_file = None
                     set_status("Viewer disconnected; waiting for a new request")
-                elif message.get("type") == "text" and streaming.is_set():
+                elif message.get('type') == 'text' and streaming.is_set():
                     try:
                         await asyncio.to_thread(apply_text, message)
+                        if _ACTIVE_SESSION_RECORDER is not None:
+                            _ACTIVE_SESSION_RECORDER.record_control_event(
+                                {'event': 'text', 'text': message.get('text'), 'key': message.get('key')})
                     except Exception as exc:
-                        log.warning("Remote text injection failed: %s", exc)
+                        log.warning('Remote text injection failed: ' + str(exc))
                 elif message.get("type") == "clipboard_paste" and streaming.is_set():
                     request_id = str(message.get("request_id") or "")
                     try:
@@ -1368,7 +1408,7 @@ async def run_once(args, stop_event=None):
                                         await ws.close(code=4001, reason="Agent restarting")
                                         break
                                 else:
-                                    result = await asyncio.to_thread(perform_power_action, action)
+                                    result = await asyncio.to_thread(perform_power_action, action, authorized=True)
                                     await ws.send(json.dumps({"type":"host_action_ack","action":action,**result}))
                         elif event_name == "workflow_resume":
                             workflow_resume_event.set()

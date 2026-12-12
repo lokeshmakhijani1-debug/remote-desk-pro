@@ -119,8 +119,10 @@ def local_input_is_locked() -> bool:
         return _INPUT_LOCKED
 
 
-def perform_power_action(action: str) -> dict[str, Any]:
-    """Execute only explicitly supported local Windows power actions."""
+def perform_power_action(action: str, *, authorized: bool = False) -> dict[str, Any]:
+    """Execute an explicitly authorized local Windows power action."""
+    if not authorized:
+        return {"success": False, "detail": "Host power action requires explicit host-agent authorization"}
     if os.name != "nt":
         return {"success": False, "detail": "Windows host action is unavailable on this platform"}
     try:

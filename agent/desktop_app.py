@@ -46,7 +46,7 @@ def _acquire_single_instance():
     kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
     ctypes.set_last_error(0)
-    handle = kernel32.CreateMutexW(None, True, "Global\\RemoteDeskProAgentMutex")
+    handle = kernel32.CreateMutexW(None, True, "Global\\RemoteDeskProAgentMutexV2")
     if not handle and ctypes.get_last_error() == 5:
         ctypes.set_last_error(0)
         handle = kernel32.CreateMutexW(None, True, "Local\\RemoteDeskProAgentMutex")

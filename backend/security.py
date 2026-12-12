@@ -1,18 +1,23 @@
 from datetime import datetime, timedelta, timezone
 import secrets
+import threading
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from .config import settings
 
-_hasher = PasswordHasher()
+_hasher = PasswordHasher(time_cost=2, memory_cost=32_768, parallelism=1)
+# Bound concurrent Argon2 verification memory use while retaining the encoded
+# hash parameters and full verification strength.
+_verify_semaphore = threading.BoundedSemaphore(4)
 
 def hash_secret(value: str) -> str:
     return _hasher.hash(value)
 
 def verify_secret(encoded: str, value: str) -> bool:
     try:
-        return _hasher.verify(encoded, value)
+        with _verify_semaphore:
+            return _hasher.verify(encoded, value)
     except Exception:
         return False
 

@@ -152,7 +152,8 @@ def read_recording_chunk(filename: str, offset: int = 0, length: int = 131072,
 class SessionRecorder:
     def __init__(self, device_id: str, viewer_id: str, fps: int = 5,
                  max_duration_seconds: int = 1800, retention_count: int = 5,
-                 max_storage_mb: int = 1024) -> None:
+                 max_storage_mb: int = 1024, text_opt_in: bool = False) -> None:
+        self.text_opt_in = text_opt_in is True
         safe_device = re.sub(r"[^0-9A-Za-z_-]", "_", str(device_id))[:64] or "device"
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         self.folder = RECORDING_DIR
@@ -261,7 +262,19 @@ class SessionRecorder:
                             item["anchor"] = safe_anchor
             except Exception:
                 pass
+        elif event == "text":
+            special = str(message.get("key") or "").lower()
+            if special:
+                special = "esc" if special == "escape" else special
+                if not self.text_opt_in or special not in {"enter", "tab", "esc", "backspace"}:
+                    return False
+                return all([self.record_control_event({"event": kind, "key": special}) for kind in ("key_down", "key_up")])
+            value = str(message.get("value") or message.get("text") or "")
+            if not self._may_record_text(value):
+                return False
+            item.update({"event": "text", "text": value, "text_opt_in": True})
         elif event in {"key_down", "key_up"}:
+            typed = str(message.get("key", ""))
             key = str(message.get("key", "")).strip().lower()[:24]
             aliases = {"control": "ctrl", "escape": "esc", "arrowup": "up",
                        "arrowdown": "down", "arrowleft": "left", "arrowright": "right"}
@@ -284,6 +297,12 @@ class SessionRecorder:
                             pass
                     if self._event_last_pointer:
                         item.update({"x": self._event_last_pointer[0], "y": self._event_last_pointer[1]})
+                elif (event == "key_down" and "ctrl" in self._event_pressed
+                      and not self._event_pressed & {"alt", "win"} and key in set("cvxzysf")):
+                    item.update({"event": "shortcut", "keys": ["ctrl", key]})
+                elif (event == "key_down" and not self._event_pressed & {"ctrl", "alt", "win"}
+                      and len(typed) == 1 and self._may_record_text(typed)):
+                    item.update({"event": "text", "text": typed, "text_opt_in": True})
                 else:
                     return False
             else:
@@ -316,6 +335,16 @@ class SessionRecorder:
                 os.fsync(stream.fileno())
             self._event_count += 1
         return True
+
+    def _may_record_text(self, value: str) -> bool:
+        """Typed text is kept only after opt-in and never from a password field."""
+        if not self.text_opt_in or not 0 < len(value) <= 2048:
+            return False
+        try:
+            from agent.workflow_engine import _focused_is_password
+        except ModuleNotFoundError:
+            from workflow_engine import _focused_is_password
+        return not _focused_is_password()
 
     def _record(self) -> None:
         writer = None
