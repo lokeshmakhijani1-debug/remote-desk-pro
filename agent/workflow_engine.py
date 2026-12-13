@@ -279,15 +279,26 @@ class WorkflowReplayEngine:
         return pattern.sub(replace,value)
 
     def _save_checkpoint(self, path:Path, *, workflow_id:Any, run_id:str,
-                         batch_index:int, step_index:int, variables:dict[str,Any])->None:
+                         batch_index:int, step_index:int, variables:dict[str,Any], extracted_buffer:dict[str,Any]|None=None)->None:
         path.parent.mkdir(parents=True,exist_ok=True)
         blocked=re.compile(r"(?i)(password|passwd|secret|token|otp|credential|api[_-]?key)")
         safe={str(k)[:80]:v for k,v in variables.items()
               if not blocked.search(str(k)) and isinstance(v,(str,int,float,bool,type(None)))}
         safe={k:(str(v)[:1000] if isinstance(v,str) else v) for k,v in safe.items()}
+        def safe_value(value):
+            if isinstance(value,dict):
+                return {str(k)[:80]:safe_value(v) for k,v in value.items() if not blocked.search(str(k))}
+            if isinstance(value,list):
+                return [safe_value(v) for v in value[:1000]]
+            if isinstance(value,str):
+                return value[:1000]
+            if isinstance(value,(int,float,bool,type(None))):
+                return value
+            return None
+        safe_extracted=safe_value(extracted_buffer or {})
         payload={"workflow_id":workflow_id,"run_id":run_id,"batch_index":batch_index,
-                 "last_completed_step_index":step_index,"variables":safe,
-                 "updated_at":datetime.now(timezone.utc).isoformat()}
+                 "row_cursor":batch_index+1,"last_completed_step_index":step_index,"variables":safe,
+                 "extracted_buffer":safe_extracted,"updated_at":datetime.now(timezone.utc).isoformat()}
         temporary=path.with_suffix(path.suffix+".tmp")
         temporary.write_text(json.dumps(payload,ensure_ascii=False),encoding="utf-8")
         os.replace(temporary,path)
@@ -295,7 +306,7 @@ class WorkflowReplayEngine:
     def replay(self,path:Path|None=None,*,dry_run:bool=False,
                popup_handler=None,readiness_waiter=None,uia_resolver=None,ocr_resolver=None,
                cancel_event=None, variables:dict[str,Any]|None=None,
-               batch_records:list[dict[str,Any]]|None=None, csv_text:str|None=None, workflow_id:Any=None,
+               batch_records:list[dict[str,Any]]|None=None, csv_text:str|None=None, workflow_id:Any=None, extracted_buffer:dict[str,Any]|None=None,
                run_id:str|None=None, checkpoint_path:Path|None=None, resume:bool=False,
                resume_event=None, status_callback=None, human_detector=None,
                click_verifier=None, vision_resolver=None, verifier=None, extractor=None, action_verifier=None)->dict[str,Any]:
@@ -303,6 +314,14 @@ class WorkflowReplayEngine:
         if target is None or not target.is_file():
             raise FileNotFoundError('No saved workflow was found.')
         data=json.loads(target.read_text(encoding='utf-8'))
+        # Convert repo-2 schema-v1 action vocabulary while preserving native RDP v1.
+        source_steps=data.get('steps') if isinstance(data,dict) else None
+        if (data.get('schema_version')==1 and data.get('coordinate_space')=='normalized_0_to_1' and isinstance(source_steps,list) and source_steps and any(isinstance(item,dict) and item.get('action') in {'open_app','focus_window','wait','mouse_move','click','type_text','shortcut','key_press','ocr_check'} for item in source_steps)):
+            try:
+                from agent.repo2_workflow_adapter import convert_repo2_document
+            except ImportError:
+                from repo2_workflow_adapter import convert_repo2_document
+            data=convert_repo2_document(data)
         version=workflow_schema.schema_version(data)
         if data.get('coordinate_space','normalized_0_to_1' if version==2 else None)!='normalized_0_to_1':
             raise ValueError('Unsupported workflow schema.')
@@ -332,24 +351,29 @@ class WorkflowReplayEngine:
             records=batch_records if isinstance(batch_records,list) and batch_records else [variables or {}]
         if len(records)>1000 or any(not isinstance(row,dict) for row in records):
             raise ValueError('Batch input must contain at most 1000 object records.')
-        run_id=re.sub(r'[^A-Za-z0-9_-]', '', str(run_id or uuid.uuid4().hex))[:80] or uuid.uuid4().hex
         workflow_id=workflow_id if workflow_id is not None else data.get('workflow_id',target.stem)
+        default_run_id=str(workflow_id) if workflow_id is not None else uuid.uuid4().hex
+        run_id=re.sub(r'[^A-Za-z0-9_-]', '', str(run_id or default_run_id))[:80] or uuid.uuid4().hex
         safe_workflow_id=re.sub(r'[^A-Za-z0-9_-]', '', str(workflow_id))[:80] or 'workflow'
         cp=Path(checkpoint_path) if checkpoint_path else self.root/'checkpoints'/(safe_workflow_id+'_'+run_id+'.json')
-        resume_batch=0; resume_step=-1; last_completed=-1; checkpoint_variables={}
+        resume_batch=0; resume_step=-1; last_completed=-1; checkpoint_variables={}; checkpoint_extracted=dict(extracted_buffer or {}); row_cursor=0
         if resume and cp.is_file():
             saved=json.loads(cp.read_text(encoding='utf-8'))
             if saved.get('workflow_id')==workflow_id and saved.get('run_id')==run_id:
-                resume_batch=max(0,int(saved.get('batch_index',0)))
-                resume_step=int(saved.get('last_completed_step_index',-1))
+                saved_batch=max(0,int(saved.get('batch_index',0)))
+                resume_batch=max(0,int(saved.get('row_cursor',saved_batch))) if len(records)>1 else saved_batch
+                resume_step=int(saved.get('last_completed_step_index',-1)) if resume_batch==saved_batch else -1
+                row_cursor=resume_batch
                 last_completed=resume_step
                 if isinstance(saved.get('variables'),dict):
                     checkpoint_variables=saved['variables']
+                if isinstance(saved.get('extracted_buffer'),dict):
+                    checkpoint_extracted=saved['extracted_buffer']
         st=SimpleNamespace(gui=pyautogui,size=(width,height),version=version,cancel=cancel_event,
             resume_event=resume_event,status=status_callback,popup=popup_handler,waiter=readiness_waiter,
             uia=uia_resolver,ocr=ocr_resolver,vision=vision_resolver,click_verifier=click_verifier,
             detector=human_detector,extractor=extractor,warnings=[],adaptations=[],pressed=set(),
-            popup_events=0,variables={},extracted={},private=set())
+            popup_events=0,variables={},extracted=dict(checkpoint_extracted),private=set())
         executed=0; cancelled=False; failed_step=None
 
         def fail(index,reason):
@@ -363,7 +387,7 @@ class WorkflowReplayEngine:
                 st.variables=dict(checkpoint_variables) if batch_index==resume_batch else {}
                 st.variables.update(variables or {})
                 st.variables.update(row)
-                st.extracted={}; st.private=set()
+                st.private=set()
                 first_step=resume_step+1 if batch_index==resume_batch else 0
                 for index in range(first_step,len(steps)):
                     if cancel_event is not None and cancel_event.is_set():
@@ -394,8 +418,10 @@ class WorkflowReplayEngine:
                     executed+=1
                     last_completed=index
                     persist={k:v for k,v in st.variables.items() if k not in st.private}
-                    self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=index,variables=persist)
+                    row_cursor=max(row_cursor,batch_index+1)
+                    self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=index,variables=persist,extracted_buffer=st.extracted)
                 if cancelled or failed_step is not None: break
+                row_cursor=max(row_cursor,batch_index+1)
                 resume_step=-1
         finally:
             self._release_keys(st)
@@ -403,7 +429,7 @@ class WorkflowReplayEngine:
                 'adaptations':st.adaptations,'popup_events_handled':st.popup_events,'cancelled':cancelled,
                 'status':'cancelled' if cancelled else 'failed' if failed_step is not None else 'completed',
                 'failed_step_index':failed_step,'extracted_buffer':st.extracted,
-                'workflow_id':workflow_id,'run_id':run_id,'checkpoint_path':str(cp),
+                'workflow_id':workflow_id,'run_id':run_id,'checkpoint_path':str(cp),'row_cursor':row_cursor,
                 'last_completed_step_index':last_completed}
 
     @staticmethod
