@@ -6,7 +6,7 @@ import tempfile
 # A None entry makes `import name` raise ImportError. Tests that need these
 # modules inject their own fakes with monkeypatch.setitem.
 for _name in ("pyautogui", "pywinauto", "pytesseract", "pyperclip", "psutil",
-              "win32gui", "win32process", "win32con", "mss"):
+              "win32gui", "win32process", "win32con", "mss", "sounddevice"):
     sys.modules[_name] = None
 
 os.environ["OLLAMA_URL"] = "http://127.0.0.1:9"
