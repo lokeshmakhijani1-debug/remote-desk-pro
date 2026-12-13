@@ -381,6 +381,14 @@ class WorkflowReplayEngine:
             st.warnings.append(message)
             if status_callback:status_callback('step_failed',message)
 
+        _com_inited = False
+        if os.name == "nt":
+            try:
+                import pythoncom
+                pythoncom.CoInitialize()
+                _com_inited = True
+            except Exception:
+                pass
         try:
             for batch_index,row in enumerate(records):
                 if batch_index<resume_batch: continue
@@ -425,6 +433,12 @@ class WorkflowReplayEngine:
                 resume_step=-1
         finally:
             self._release_keys(st)
+            if _com_inited:
+                try:
+                    import pythoncom
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
         return {'steps':len(steps),'executed':executed,'dry_run':False,'warnings':st.warnings,
                 'adaptations':st.adaptations,'popup_events_handled':st.popup_events,'cancelled':cancelled,
                 'status':'cancelled' if cancelled else 'failed' if failed_step is not None else 'completed',

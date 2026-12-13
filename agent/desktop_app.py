@@ -676,6 +676,14 @@ class DesktopApp:
         self.status_var.set("Connecting to relay...")
         self.attempt = 0
         def run():
+            _com_inited = False
+            if os.name == "nt":
+                try:
+                    import pythoncom
+                    pythoncom.CoInitialize()
+                    _com_inited = True
+                except Exception:
+                    pass
             try:
                 try:
                     import host_agent
@@ -697,6 +705,12 @@ class DesktopApp:
                 self.root.after(0, lambda: self.status_var.set("Agent stopped — open Connection Diagnostics"))
             finally:
                 self.running = False
+                if _com_inited:
+                    try:
+                        import pythoncom
+                        pythoncom.CoUninitialize()
+                    except Exception:
+                        pass
         self.agent_thread = threading.Thread(target=run, daemon=True, name="RemoteDeskProRelay")
         self.agent_thread.start()
 
