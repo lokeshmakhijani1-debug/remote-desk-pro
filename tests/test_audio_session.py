@@ -3,7 +3,41 @@ import asyncio
 import sys
 import types
 
+import pytest
+
+
 from agent.audio_session import AudioSession, HostMicrophoneTrack, HostAudioProcessor, audio_device_candidates, resolve_audio_device
+
+
+@pytest.fixture
+def stub_host_ice_addresses(monkeypatch):
+    # Keep peer-connection unit tests offline and independent of Win32
+    # ifaddr ctypes enumeration and external STUN/network interfaces.
+    import aioice.ice
+    import ifaddr
+
+    monkeypatch.setattr(aioice.ice, "get_host_addresses",
+                        lambda use_ipv4=True, use_ipv6=False: ["127.0.0.1"])
+    monkeypatch.setattr(ifaddr, "get_adapters", lambda *args, **kwargs: [])
+
+    async def no_socket_candidates(self, component, addresses, timeout=5):
+        return []
+
+    monkeypatch.setattr(aioice.ice.Connection, "get_component_candidates", no_socket_candidates)
+
+    # Audio hardware discovery is not part of SDP negotiation either.
+    import agent.audio_session as audio_session
+    monkeypatch.setattr(audio_session, "resolve_audio_device", lambda *args, **kwargs: None)
+    monkeypatch.setattr(audio_session, "audio_device_candidates", lambda *args, **kwargs: [None])
+
+    class NoAudioHardware:
+        def query_devices(self, *args, **kwargs):
+            raise OSError("audio hardware disabled in peer-connection unit test")
+        def InputStream(self, **kwargs):
+            raise OSError("audio hardware disabled in peer-connection unit test")
+
+    monkeypatch.setitem(sys.modules, "sounddevice", NoAudioHardware())
+    return ["127.0.0.1"]
 
 
 def test_microphone_falls_back_to_silence_without_an_audio_device(monkeypatch):
@@ -83,9 +117,9 @@ def test_host_microphone_mute_is_independent_of_viewer_audio_state():
     assert session.microphone.enabled is True
 
 
-def test_host_can_initiate_audio_offer_and_accept_browser_answer_without_hardware(monkeypatch):
+def test_host_can_initiate_audio_offer_and_accept_browser_answer_without_hardware(monkeypatch, stub_host_ice_addresses):
     import json
-    from aiortc import RTCPeerConnection, RTCSessionDescription
+    from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration
 
     class MissingAudioDevice:
         def InputStream(self, **_kwargs):
@@ -98,7 +132,7 @@ def test_host_can_initiate_audio_offer_and_accept_browser_answer_without_hardwar
         async def send(self, value): self.messages.append(value)
 
     async def scenario():
-        viewer = RTCPeerConnection()
+        viewer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         viewer.addTransceiver("audio", direction="sendrecv")
         websocket = FakeWebSocket()
         host = AudioSession(websocket, ice_servers=[])
@@ -119,8 +153,8 @@ def test_host_can_initiate_audio_offer_and_accept_browser_answer_without_hardwar
     asyncio.run(scenario())
 
 
-def test_host_audio_offer_answer_negotiation_works_without_sound_hardware():
-    from aiortc import RTCPeerConnection
+def test_host_audio_offer_answer_negotiation_works_without_sound_hardware(stub_host_ice_addresses):
+    from aiortc import RTCPeerConnection, RTCConfiguration
 
     class FakeWebSocket:
         def __init__(self):
@@ -130,7 +164,7 @@ def test_host_audio_offer_answer_negotiation_works_without_sound_hardware():
 
     async def scenario():
         from aiortc import RTCSessionDescription
-        viewer = RTCPeerConnection()
+        viewer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         viewer.addTransceiver("audio", direction="recvonly")
         offer = await viewer.createOffer()
         await viewer.setLocalDescription(offer)

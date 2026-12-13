@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import queue
+import socket
+import sys
 import threading
 from fractions import Fraction
 from typing import Any
@@ -139,6 +141,83 @@ except Exception as exc:  # pragma: no cover - exercised on minimal installs
     _AIORTC_IMPORT_ERROR = exc
 else:
     _AIORTC_IMPORT_ERROR = None
+
+
+# ifaddr 0.2.0's Windows ctypes adapter walk can raise a process-level
+# access violation during concurrent ICE gathering. Avoid that native path.
+_WINDOWS_ICE_ENUMERATION_LOCK = threading.RLock()
+
+
+def _safe_windows_host_addresses(use_ipv4: bool = True, use_ipv6: bool = False) -> list[str]:
+    if sys.platform != "win32":
+        return []
+    addresses: list[str] = []
+    with _WINDOWS_ICE_ENUMERATION_LOCK:
+        if use_ipv4:
+            try:
+                # UDP connect selects a local interface without sending packets.
+                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    probe.connect(("192.0.2.1", 9))
+                    local_ip = probe.getsockname()[0]
+                    if local_ip and local_ip != "0.0.0.0":
+                        addresses.append(local_ip)
+                finally:
+                    probe.close()
+            except OSError:
+                pass
+            if not addresses:
+                addresses.append("127.0.0.1")
+        if use_ipv6:
+            try:
+                probe6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+                try:
+                    probe6.connect(("2001:db8::1", 9))
+                    local_ip6 = probe6.getsockname()[0]
+                    if local_ip6 and local_ip6 != "::":
+                        addresses.append(local_ip6)
+                finally:
+                    probe6.close()
+            except OSError:
+                pass
+            if not addresses and not use_ipv4:
+                addresses.append("::1")
+    return addresses
+
+
+def _install_windows_ice_address_guard() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ifaddr
+        import aioice.ice
+    except ImportError:
+        return
+
+    original_get_adapters = ifaddr.get_adapters
+
+    def safe_get_adapters(*args, **kwargs):
+        # Serialize and fail closed if the ctypes-backed adapter call raises;
+        # aioice itself uses the socket-based resolver below.
+        with _WINDOWS_ICE_ENUMERATION_LOCK:
+            try:
+                return original_get_adapters(*args, **kwargs)
+            except Exception:
+                log.warning("Windows adapter enumeration failed; using socket ICE fallback", exc_info=True)
+                return []
+
+    def safe_get_host_addresses(use_ipv4: bool = True, use_ipv6: bool = False) -> list[str]:
+        return _safe_windows_host_addresses(use_ipv4=use_ipv4, use_ipv6=use_ipv6)
+
+    if not getattr(ifaddr.get_adapters, "_remote_desk_safe", False):
+        safe_get_adapters._remote_desk_safe = True
+        ifaddr.get_adapters = safe_get_adapters
+    if not getattr(aioice.ice.get_host_addresses, "_remote_desk_safe", False):
+        safe_get_host_addresses._remote_desk_safe = True
+        aioice.ice.get_host_addresses = safe_get_host_addresses
+
+
+_install_windows_ice_address_guard()
 
 
 class HostAudioProcessor:

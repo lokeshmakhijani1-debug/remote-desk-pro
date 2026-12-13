@@ -419,7 +419,7 @@ class WorkflowReplayEngine:
                     last_completed=index
                     persist={k:v for k,v in st.variables.items() if k not in st.private}
                     row_cursor=max(row_cursor,batch_index+1)
-                    self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=index,variables=persist,extracted_buffer=st.extracted)
+                    self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=index,variables=persist,extracted_buffer={k:v for k,v in st.extracted.items() if k not in st.private})
                 if cancelled or failed_step is not None: break
                 row_cursor=max(row_cursor,batch_index+1)
                 resume_step=-1
@@ -428,7 +428,7 @@ class WorkflowReplayEngine:
         return {'steps':len(steps),'executed':executed,'dry_run':False,'warnings':st.warnings,
                 'adaptations':st.adaptations,'popup_events_handled':st.popup_events,'cancelled':cancelled,
                 'status':'cancelled' if cancelled else 'failed' if failed_step is not None else 'completed',
-                'failed_step_index':failed_step,'extracted_buffer':st.extracted,
+                'failed_step_index':failed_step,'extracted_buffer':{k:v for k,v in st.extracted.items() if k not in st.private},
                 'workflow_id':workflow_id,'run_id':run_id,'checkpoint_path':str(cp),'row_cursor':row_cursor,
                 'last_completed_step_index':last_completed}
 
@@ -573,6 +573,7 @@ class WorkflowReplayEngine:
             if step.get('text_opt_in') is True:st.private.discard(name)
             else:st.private.add(name)
             return None
+        if st.cancel is not None and st.cancel.is_set():return 'cancelled'
         if action=='mouse_down':
             button=step.get('button','left')
             if button not in {'left','middle','right'}:return 'Unsupported mouse button'

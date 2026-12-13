@@ -1161,6 +1161,9 @@ async def run_once(args, stop_event=None):
                     streaming.clear()
                     workflow_replay_cancel.set()
                     workflow_resume_event.set()
+                    if workflow_replay_task is not None and not workflow_replay_task.done():
+                        workflow_replay_task.cancel()
+                    workflow_replay_task = None
                     if privacy_banner:
                         privacy_banner.stop()
                         privacy_banner = None
@@ -1446,6 +1449,9 @@ async def run_once(args, stop_event=None):
                 file_sender_task.cancel()
             workflow_replay_cancel.set()
             workflow_resume_event.set()
+            if workflow_replay_task is not None and not workflow_replay_task.done():
+                workflow_replay_task.cancel()
+            workflow_replay_task = None
             streaming.clear()
             _set_privacy_screen_active(False)
             if privacy_banner:
