@@ -164,14 +164,14 @@ def api(server: str, path: str, body: dict | None = None, token: str | None = No
             detail = f"HTTP {exc.code}"
         raise RuntimeError(str(detail)) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError("Server waking up / unreachable — retrying...") from exc
+        raise RuntimeError("Server waking up / unreachable â€” retrying...") from exc
 
 class DesktopApp:
     def __init__(self, server=None):
         self.root = tk.Tk()
         self.root.title("Remote Desk Pro")
-        self.root.geometry("500x740")
-        self.root.minsize(460, 680)
+        self.root.geometry("500x760")
+        self.root.minsize(460, 560)
         self.root.configure(bg="#f3f6fa")
         self._set_system_awake(True)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -196,11 +196,16 @@ class DesktopApp:
             from agent.workflow_engine import WorkflowRecorder, WorkflowReplayEngine
         self.workflow_recorder = WorkflowRecorder()
         self.workflow_engine = WorkflowReplayEngine()
+        try:
+            from local_workflow import LocalWorkflowCapture
+        except ModuleNotFoundError:
+            from agent.local_workflow import LocalWorkflowCapture
+        self.local_workflow_capture = LocalWorkflowCapture(self.workflow_recorder)
         self._workflow_prompted_path = None
         self.telemetry_snapshot = {"fps": 0.0, "ping_ms": None, "upload_kbps": 0.0, "download_kbps": 0.0}
         self.status_var = tk.StringVar(value="Not connected")
         self.id_var = tk.StringVar(value=self.config.get("device_id", "Not paired"))
-        self.password_var = tk.StringVar(value=self.config.get("dynamic_password", "••••••"))
+        self.password_var = tk.StringVar(value=self.config.get("dynamic_password", "â€¢â€¢â€¢â€¢â€¢â€¢"))
         self._build()
         self.root.deiconify()
         self.root.lift()
@@ -208,14 +213,28 @@ class DesktopApp:
         if self.config.get("device_id") and self.config.get("device_secret"):
             self.root.after(250, self._start_existing)
         else:
-            self.root.after(250, self._show_login)
+            self.status_var.set("Local workflow mode ready. Pairing is optional for remote access.")
 
     def _build(self):
-        tk.Label(self.root, text="REMOTE DESK PRO", bg="#f3f6fa", fg="#087d65", font=("Segoe UI", 10, "bold")).pack(pady=(22, 2))
-        tk.Label(self.root, text="Your computer, ready for secure remote support", bg="#f3f6fa", fg="#25364d", font=("Segoe UI", 16, "bold")).pack(pady=(0, 8))
-        tk.Button(self.root, text="Open Viewer / Take Control", command=self._open_viewer, bg="#087d65", fg="white", relief="flat", padx=12, pady=7).pack(pady=(0, 4))
-        tk.Button(self.root, text="Send File to Connected Viewer", command=self._send_file_to_viewer, bg="#ffffff", fg="#087d65", relief="solid", bd=1, padx=10, pady=5).pack(pady=(0, 8))
-        card = tk.Frame(self.root, bg="white", highlightbackground="#e0e7ef", highlightthickness=1)
+        shell = tk.Frame(self.root, bg="#f3f6fa")
+        shell.pack(fill="both", expand=True)
+        canvas = tk.Canvas(shell, bg="#f3f6fa", highlightthickness=0)
+        scrollbar = tk.Scrollbar(shell, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        content = tk.Frame(canvas, bg="#f3f6fa")
+        window_id = canvas.create_window((0, 0), window=content, anchor="nw")
+        content.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window_id, width=e.width))
+        def wheel(event):
+            canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        canvas.bind_all("<MouseWheel>", wheel)
+        tk.Label(content, text="REMOTE DESK PRO", bg="#f3f6fa", fg="#087d65", font=("Segoe UI", 10, "bold")).pack(pady=(22, 2))
+        tk.Label(content, text="Your computer, ready for secure remote support", bg="#f3f6fa", fg="#25364d", font=("Segoe UI", 16, "bold")).pack(pady=(0, 8))
+        tk.Button(content, text="Open Viewer / Take Control", command=self._open_viewer, bg="#087d65", fg="white", relief="flat", padx=12, pady=7).pack(pady=(0, 4))
+        tk.Button(content, text="Send File to Connected Viewer", command=self._send_file_to_viewer, bg="#ffffff", fg="#087d65", relief="solid", bd=1, padx=10, pady=5).pack(pady=(0, 8))
+        card = tk.Frame(content, bg="white", highlightbackground="#e0e7ef", highlightthickness=1)
         card.pack(fill="x", padx=24, pady=8)
         tk.Label(card, text="YOUR ID", bg="white", fg="#7b8ba1", font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=18, pady=(18, 4))
         row = tk.Frame(card, bg="white"); row.pack(fill="x", padx=18)
@@ -225,14 +244,14 @@ class DesktopApp:
         row2 = tk.Frame(card, bg="white"); row2.pack(fill="x", padx=18, pady=(0, 18))
         tk.Label(row2, textvariable=self.password_var, bg="white", fg="#17243a", font=("Segoe UI", 23, "bold")).pack(side="left")
         tk.Button(row2, text="Copy", command=lambda: self._copy(self.password_var.get()), relief="flat", bg="#e8f6f1", fg="#087d65").pack(side="right")
-        self.rotate_btn = tk.Button(card, text="↻  Rotate Password", command=self.rotate_password, bg="#ffffff", fg="#52637a", relief="solid", bd=1)
+        self.rotate_btn = tk.Button(card, text="â†»  Rotate Password", command=self.rotate_password, bg="#ffffff", fg="#52637a", relief="solid", bd=1)
         self.rotate_btn.pack(fill="x", padx=18, pady=(0, 8))
         tk.Button(card, text="Disconnect host agent", command=self.disconnect, bg="#fff5f5", fg="#b42318", relief="flat").pack(fill="x", padx=18, pady=(0, 18))
-        status = tk.Frame(self.root, bg="white", highlightbackground="#e0e7ef", highlightthickness=1)
+        status = tk.Frame(content, bg="white", highlightbackground="#e0e7ef", highlightthickness=1)
         status.pack(fill="x", padx=24, pady=8)
         tk.Label(status, text="CONNECTION STATUS", bg="white", fg="#7b8ba1", font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=14, pady=(12, 3))
         tk.Label(status, textvariable=self.status_var, bg="white", fg="#087d65", font=("Segoe UI", 11, "bold"), wraplength=420).pack(anchor="w", padx=14, pady=(0, 12))
-        unattended_card = tk.Frame(self.root, bg="white", highlightbackground="#e0e7ef", highlightthickness=1)
+        unattended_card = tk.Frame(content, bg="white", highlightbackground="#e0e7ef", highlightthickness=1)
         unattended_card.pack(fill="x", padx=24, pady=6)
         self.unattended_var = tk.BooleanVar(value=bool(self.config.get("unattended_auto_approve", False)))
         self.unattended_pin_var = tk.StringVar(value=str(self.config.get("unattended_pin", "")))
@@ -241,9 +260,27 @@ class DesktopApp:
         tk.Label(pin_row, text="Trusted PIN (4-8 digits):", bg="white", fg="#52637a", font=("Segoe UI", 8)).pack(side="left")
         tk.Entry(pin_row, textvariable=self.unattended_pin_var, show="*", width=12).pack(side="left", padx=8)
         tk.Button(pin_row, text="Save PIN", command=self._save_unattended, bg="#087d65", fg="white", relief="flat", padx=10).pack(side="right")
-        workflow_card = tk.Frame(self.root, bg="white", highlightbackground="#e0e7ef", highlightthickness=1)
-        workflow_card.pack(fill="x", padx=24, pady=6)
+        workflow_card = tk.Frame(content, bg="white", highlightbackground="#e0e7ef", highlightthickness=1)
+        workflow_card.pack(before=card, fill="x", padx=24, pady=6)
         self.workflow_record_var = tk.BooleanVar(value=False)
+        self.local_recording_var = tk.BooleanVar(value=False)
+        self.local_text_opt_in_var = tk.BooleanVar(value=False)
+        tk.Label(workflow_card, text="LOCAL DEVICE 1 WORKFLOW - no host pairing or second device required", bg="white", fg="#087d65", font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=12, pady=(8, 2))
+        tk.Checkbutton(workflow_card, text="Explicitly allow recording typed text (password fields remain blocked)", variable=self.local_text_opt_in_var, bg="white", fg="#52637a", font=("Segoe UI", 8)).pack(anchor="w", padx=12, pady=(0, 2))
+        local_actions = tk.Frame(workflow_card, bg="white")
+        local_actions.pack(fill="x", padx=12, pady=(4, 8))
+        self.local_record_button = tk.Button(local_actions, text="Record", command=self._toggle_local_workflow_recording, bg="#087d65", fg="white", relief="flat", padx=8, pady=7)
+        self.local_record_button.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        tk.Button(local_actions, text="Import", command=self._import_and_replay_workflow, bg="#ffffff", fg="#52637a", relief="solid", bd=1, padx=8, pady=7).pack(side="left", fill="x", expand=True, padx=4)
+        tk.Button(local_actions, text="Replay", command=self._replay_latest_workflow, bg="#ffffff", fg="#52637a", relief="solid", bd=1, padx=8, pady=7).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        tk.Label(workflow_card, text="GOAL-BASED WORKFLOW ASSISTANT (optional Groq)", bg="white", fg="#087d65", font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=12, pady=(4, 2))
+        self.assistant_goal_var = tk.StringVar()
+        tk.Entry(workflow_card, textvariable=self.assistant_goal_var).pack(fill="x", padx=12, pady=(0, 4))
+        goal_actions = tk.Frame(workflow_card, bg="white")
+        goal_actions.pack(fill="x", padx=12, pady=(0, 8))
+        tk.Button(goal_actions, text="Plan goal", command=self._submit_workflow_goal, bg="#087d65", fg="white", relief="flat").pack(side="left", fill="x", expand=True, padx=(0, 4))
+        tk.Button(goal_actions, text="Speak goal (Groq)", command=self._voice_workflow_goal, bg="#ffffff", fg="#52637a", relief="solid", bd=1).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        tk.Label(workflow_card, text="Selects existing semantic workflows only. Replay always requires confirmation.", bg="white", fg="#718096", wraplength=400, font=("Segoe UI", 8)).pack(anchor="w", padx=12, pady=(0, 8))
         self.session_recording_var = tk.BooleanVar(value=False)
         self.recording_duration_var = tk.IntVar(value=int(self.config.get("recording_max_minutes", 30)))
         self.recording_retention_var = tk.IntVar(value=int(self.config.get("recording_retention_count", 5)))
@@ -252,14 +289,13 @@ class DesktopApp:
         tk.Button(workflow_card, text="Workflow History", command=self._open_workflow_history, bg="#ffffff", fg="#52637a", relief="solid", bd=1).pack(fill="x", padx=12, pady=(2, 8))
         tk.Checkbutton(workflow_card, text="Start / Stop MP4 session recording (off by default)", variable=self.session_recording_var, command=self._set_session_recording, bg="white", fg="#17243a", font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=12, pady=(2, 4))
         tk.Button(workflow_card, text="Recording & Storage Settings", command=self._recording_settings_dialog, bg="#ffffff", fg="#52637a", relief="solid", bd=1).pack(fill="x", padx=12, pady=(0, 8))
-        tk.Button(workflow_card, text="Replay latest saved workflow", command=self._replay_latest_workflow, bg="#ffffff", fg="#52637a", relief="solid", bd=1).pack(fill="x", padx=12, pady=(0, 8))
-        self.diag = tk.Frame(self.root, bg="#f3f6fa")
+        self.diag = tk.Frame(content, bg="#f3f6fa")
         self.diag.pack(fill="x", padx=24, pady=6)
         self.diag_visible = False
-        tk.Button(self.diag, text="Connection Diagnostics  ▾", command=self._toggle_diag, relief="flat", bg="#f3f6fa", fg="#53637a").pack(anchor="w")
+        tk.Button(self.diag, text="Connection Diagnostics  â–¾", command=self._toggle_diag, relief="flat", bg="#f3f6fa", fg="#53637a").pack(anchor="w")
         self.diag_text = tk.Label(self.diag, text=self._diagnostics_text(), bg="#f3f6fa", fg="#718096", justify="left", font=("Consolas", 8))
-        tk.Button(self.root, text="Sign out / Re-link account", command=self._show_login, bg="#ffffff", fg="#53637a", relief="solid", bd=1).pack(fill="x", padx=24, pady=(10, 5))
-        tk.Label(self.root, text="Manual approval is the default. Trusted unattended mode requires the owner's saved PIN.", bg="#f3f6fa", fg="#718096", wraplength=430, font=("Segoe UI", 8)).pack(pady=12)
+        tk.Button(content, text="Sign out / Re-link account", command=self._show_login, bg="#ffffff", fg="#53637a", relief="solid", bd=1).pack(fill="x", padx=24, pady=(10, 5))
+        tk.Label(content, text="Manual approval is the default. Trusted unattended mode requires the owner's saved PIN.", bg="#f3f6fa", fg="#718096", wraplength=430, font=("Segoe UI", 8)).pack(pady=12)
 
     def _sync_unattended_pin_to_server(self, pin_value: str):
         did = self.config.get("device_id")
@@ -334,7 +370,7 @@ class DesktopApp:
             "save_mode": "local",
         }
         host_agent.set_session_recording_requested(enabled, settings)
-        self.status_var.set("Recording start requested — saved locally only." if enabled else "Recording stop requested.")
+        self.status_var.set("Recording start requested â€” saved locally only." if enabled else "Recording stop requested.")
 
     def _recording_settings_dialog(self):
         dialog = tk.Toplevel(self.root)
@@ -362,6 +398,27 @@ class DesktopApp:
             dialog.destroy()
             self.status_var.set("Recording settings saved.")
         tk.Button(dialog, text="Save Settings", command=save, bg="#087d65", fg="white", relief="flat").pack(fill="x", padx=16, pady=(0, 16))
+
+    def _toggle_local_workflow_recording(self):
+        try:
+            if self.local_workflow_capture.active:
+                target = self.local_workflow_capture.stop()
+                self.local_recording_var.set(False)
+                self.local_record_button.configure(text="Start local screen-action recording")
+                if self.local_workflow_capture.failure_reason:
+                    self.status_var.set("Local recording saved with warning: " + self.local_workflow_capture.failure_reason)
+                else:
+                    self.status_var.set("Local workflow saved on this device: " + (target.name if target else "no replayable actions"))
+                return
+            self.local_workflow_capture.start(text_opt_in=bool(self.local_text_opt_in_var.get()))
+            self.local_recording_var.set(True)
+            self.local_record_button.configure(text="Stop local recording and save")
+            self.status_var.set("Recording local Device 1 actions. No host-agent pairing is used.")
+        except Exception as exc:
+            self.local_recording_var.set(False)
+            self.local_record_button.configure(text="Start local screen-action recording")
+            logger.exception("Local workflow recording failed")
+            messagebox.showerror("Local workflow recording failed", str(exc), parent=self.root)
 
     def _set_workflow_recording(self):
         enabled = bool(self.workflow_record_var.get())
@@ -451,14 +508,58 @@ class DesktopApp:
         except Exception as exc:
             messagebox.showerror("Workflow History", str(exc), parent=self.root)
 
-    def _replay_workflow_path(self, target):
+    def _import_and_replay_workflow(self):
+        from tkinter import filedialog
+        selected = filedialog.askopenfilename(
+            parent=self.root,
+            title="Import a local workflow JSON",
+            filetypes=[("Workflow JSON", "*.json"), ("All files", "*.*")],
+        )
+        if not selected:
+            return
+        target = Path(selected)
+        try:
+            document = json.loads(target.read_text(encoding="utf-8"))
+            if not isinstance(document, dict) or not isinstance(document.get("steps"), list):
+                raise ValueError("The selected file is not a supported workflow document.")
+            self._replay_workflow_path(target)
+        except Exception as exc:
+            logger.exception("Workflow import failed failure_reason=%s", exc)
+            messagebox.showerror("Workflow import failed", str(exc), parent=self.root)
+
+    def _replay_workflow_path(self, target, require_semantic_targets=False):
+        if not messagebox.askyesno("Confirm local workflow replay",
+                "This workflow will send mouse/keyboard input to applications on THIS computer.\n\nProceed with local replay?",
+                parent=self.root):
+            return
+        self.status_var.set(f"Replaying {target.name}... DO NOT touch mouse/keyboard.")
+        try:
+            self.root.iconify()
+        except Exception:
+            pass
         def replay():
             try:
-                result = self.workflow_engine.replay(target)
-                message = f"Workflow replayed: {result['executed']} steps."
+                self.root.after(0, lambda: self.status_var.set(f"Replay running ({target.name})... DO NOT touch mouse/keyboard."))
+                import time as _replay_time; _replay_time.sleep(0.35)
+                previous_guard = os.environ.get("RDP_ASSISTANT_AUTOMATION_ACTIVE")
+                os.environ["RDP_ASSISTANT_AUTOMATION_ACTIVE"] = "true"
+                try:
+                    result = self.workflow_engine.replay(target, require_semantic_targets=require_semantic_targets)
+                finally:
+                    if previous_guard is None:
+                        os.environ.pop("RDP_ASSISTANT_AUTOMATION_ACTIVE", None)
+                    else:
+                        os.environ["RDP_ASSISTANT_AUTOMATION_ACTIVE"] = previous_guard
+                if result.get("status") == "failed":
+                    message = f"Workflow replay failed after {result['executed']} steps. failure_reason={result.get('failure_reason') or 'unknown'}"
+                elif result.get("cancelled"):
+                    message = f"Workflow replay cancelled after {result['executed']} steps. failure_reason={result.get('failure_reason') or 'cancelled_by_user'}"
+                else:
+                    message = f"Workflow replay completed: {result['executed']} steps."
                 if result.get("warnings"):
-                    message += " Adaptation warnings: " + "; ".join(result["warnings"][:3])
+                    message += " Details: " + "; ".join(result["warnings"][:3])
             except Exception as exc:
+                logger.exception("Local workflow replay failed failure_reason=%s", exc)
                 message = "Workflow replay failed: " + str(exc)
             self.root.after(0, lambda: self.status_var.set(message))
         threading.Thread(target=replay, daemon=True, name="RDPWorkflowReplay").start()
@@ -468,16 +569,80 @@ class DesktopApp:
         if target is None:
             self.status_var.set("No saved workflow exists yet.")
             return
-        def replay():
+        self._replay_workflow_path(target)
+
+    def _assistant_recording_active(self):
+        return bool(self.workflow_recorder.enabled or self.local_workflow_capture.active)
+
+    def _submit_workflow_goal(self):
+        goal = self.assistant_goal_var.get().strip()
+        if not goal:
+            self.status_var.set("Enter a goal first.")
+            return
+        if self._assistant_recording_active():
+            messagebox.showwarning("Stop recording first", "Stop workflow recording before assistant planning to prevent self-recording loops.", parent=self.root)
+            return
+        self.status_var.set("Matching your goal to saved semantic workflows...")
+        def worker():
             try:
-                result = self.workflow_engine.replay(target)
-                message = f"Workflow replayed: {result['executed']} steps."
-                if result.get("warnings"):
-                    message += " Some target applications were not found."
+                try:
+                    from agent.workflow_assistant import GroqWorkflowPlanner
+                except ImportError:
+                    from workflow_assistant import GroqWorkflowPlanner
+                plan = GroqWorkflowPlanner().plan(goal)
+                def confirm():
+                    try:
+                        try:
+                            from agent.workflow_engine import _active_context
+                        except ImportError:
+                            from workflow_engine import _active_context
+                        current = _active_context()
+                        expected = plan["application"]
+                        if str(current.get("process_name", "")).casefold() != expected["process_name"].casefold() or expected["window_title"].casefold() not in str(current.get("window_title", "")).casefold():
+                            self.status_var.set("Active application/window changed since planning. No actions taken; plan again.")
+                            return
+                    except Exception:
+                        self.status_var.set("Could not revalidate active window. No actions taken.")
+                        return
+                    detail = (f"Suggested workflow: {plan['path'].name}\nActive app: {plan['application']['process_name']}\n"
+                              f"Window: {plan['application']['window_title']}\nConfidence: {plan['confidence']:.0%}\n"
+                              f"Reason: {plan['reason']}\n\nRun this existing workflow? Actions affect this computer.")
+                    if messagebox.askyesno("Confirm assistant workflow", detail, parent=self.root):
+                        self._replay_workflow_path(plan["path"], require_semantic_targets=True)
+                    else:
+                        self.status_var.set("Plan declined; no actions taken.")
+                self.root.after(0, confirm)
             except Exception as exc:
-                message = "Workflow replay failed: " + str(exc)
-            self.root.after(0, lambda: self.status_var.set(message))
-        threading.Thread(target=replay, daemon=True, name="RDPWorkflowReplay").start()
+                message = str(exc)
+                logger.warning("Goal planning failed: %s", type(exc).__name__)
+                self.root.after(0, lambda: self.status_var.set("Goal planning failed: " + message[:180]))
+                try:
+                    from agent.notifications import speak_alert
+                except ImportError:
+                    from notifications import speak_alert
+                speak_alert("Goal planning failed. " + message)
+        threading.Thread(target=worker, daemon=True, name="RDPGoalPlanner").start()
+
+    def _voice_workflow_goal(self):
+        if self._assistant_recording_active():
+            messagebox.showwarning("Stop recording first", "Stop workflow recording before voice input.", parent=self.root)
+            return
+        self.status_var.set("Listening for up to 5 seconds; audio is sent to Groq Whisper.")
+        def worker():
+            try:
+                try:
+                    from agent.voice_input import transcribe_from_microphone
+                except ImportError:
+                    from voice_input import transcribe_from_microphone
+                transcript = transcribe_from_microphone()
+                def apply():
+                    self.assistant_goal_var.set(transcript)
+                    self.status_var.set("Voice goal transcribed. Review it, then select Plan goal.")
+                self.root.after(0, apply)
+            except Exception as exc:
+                message = str(exc)
+                self.root.after(0, lambda: self.status_var.set("Voice input failed: " + message[:180]))
+        threading.Thread(target=worker, daemon=True, name="RDPVoiceGoal").start()
 
     def _toggle_diag(self):
         self.diag_visible = not self.diag_visible
@@ -497,6 +662,11 @@ class DesktopApp:
             logger.warning("Unable to update Windows execution state", exc_info=True)
 
     def close(self):
+        if getattr(self, "local_workflow_capture", None) is not None and self.local_workflow_capture.active:
+            try:
+                self.local_workflow_capture.stop()
+            except Exception:
+                logger.exception("Local workflow capture shutdown failed")
         if self.session_live and not messagebox.askyesno(chr(67)+chr(108)+chr(111)+chr(115)+chr(101)+chr(63), chr(65)+chr(99)+chr(116)+chr(105)+chr(118)+chr(101)+chr(32)+chr(115)+chr(101)+chr(115)+chr(115)+chr(105)+chr(111)+chr(110)+chr(46)+chr(32)+chr(67)+chr(111)+chr(110)+chr(116)+chr(105)+chr(110)+chr(117)+chr(101)+chr(63), parent=self.root):
             return
         if self.running:
@@ -525,7 +695,7 @@ class DesktopApp:
         tk.Label(dialog, text="Link your account", bg="white", fg="#17243a", font=("Segoe UI", 17, "bold")).pack(pady=(22, 6))
         tk.Label(dialog, text="Sign in or create an account to register this computer.", bg="white", fg="#718096", wraplength=350).pack(pady=(0, 14))
         fields = {}
-        for label, key, show in (("Email address","email",None),("Password (minimum 12 characters)","password","•"),("Computer name","name",None)):
+        for label, key, show in (("Email address","email",None),("Password (minimum 12 characters)","password","â€¢"),("Computer name","name",None)):
             tk.Label(dialog, text=label, bg="white", fg="#52637a").pack(anchor="w", padx=30, pady=(8, 3))
             entry = tk.Entry(dialog, show=show, width=42); entry.pack(padx=30, fill="x")
             fields[key] = entry
@@ -702,7 +872,7 @@ class DesktopApp:
                 asyncio.run(host_agent.run(args, self.stop_event))
             except Exception:
                 logger.exception("Host agent stopped unexpectedly")
-                self.root.after(0, lambda: self.status_var.set("Agent stopped — open Connection Diagnostics"))
+                self.root.after(0, lambda: self.status_var.set("Agent stopped â€” open Connection Diagnostics"))
             finally:
                 self.running = False
                 if _com_inited:

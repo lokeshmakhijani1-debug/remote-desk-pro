@@ -12,6 +12,7 @@ import queue
 import socket
 import sys
 import threading
+import time
 from fractions import Fraction
 from typing import Any
 
@@ -427,7 +428,9 @@ class AudioSession:
         self._playback_tasks = set()
         self._output = None
         self._output_lock = threading.RLock()
+        self._output_refresh_at = 0.0
         self._sounddevice = None
+        self._closing = False
         self._muted = False
         self._input_device = None
         self._output_device = None
@@ -563,21 +566,40 @@ class AudioSession:
         except Exception as exc:
             log.warning("Host playback unavailable; remote audio will be discarded: %s", exc)
             self._sounddevice = None
+            self._close_output()
             return
-        while True:
-            try:
-                frame = await track.recv()
-                for output_frame in resampler.resample(frame):
-                    samples = output_frame.to_ndarray().reshape(-1, AUDIO_OUTPUT_CHANNELS)
-                    # Feed the exact remote PCM sent to the speaker into the AEC render path.
-                    if self._audio_processor is not None:
-                        self._audio_processor.push_render_reference(samples)
-                    await asyncio.to_thread(self._write_output, samples)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                log.info("Remote audio track ended or playback failed: %s", exc)
-                break
+        try:
+            while True:
+                try:
+                    frame = await track.recv()
+                    for output_frame in resampler.resample(frame):
+                        samples = output_frame.to_ndarray().reshape(-1, AUDIO_OUTPUT_CHANNELS)
+                        if self._audio_processor is not None:
+                            self._audio_processor.push_render_reference(samples)
+                        await asyncio.to_thread(self._write_output, samples)
+                except asyncio.CancelledError:
+                    log.info("Remote audio playback task cancelled; releasing output stream.")
+                    raise
+                except Exception as exc:
+                    log.info("Remote audio track ended or playback failed: %s", exc)
+                    break
+        finally:
+            await asyncio.to_thread(self._close_output)
+
+    def _refresh_output_device_candidates(self):
+        now = time.monotonic()
+        if now - self._output_refresh_at < 1.5 or self._sounddevice is None:
+            return
+        self._output_refresh_at = now
+        try:
+            defaults = self._sounddevice.default.device
+            default_output = defaults[1] if isinstance(defaults, (tuple, list)) and len(defaults) > 1 else None
+            refreshed = audio_device_candidates(self._sounddevice, "output", default_output)
+            self._output_device_candidates = refreshed or [None]
+            if default_output is not None and default_output in self._output_device_candidates:
+                self._output_device = default_output
+        except Exception:
+            log.debug("Could not refresh default output device; retaining previous candidates", exc_info=True)
 
     def _write_output(self, samples):
         with self._output_lock:
@@ -585,6 +607,7 @@ class AudioSession:
 
     def _write_output_locked(self, samples):
         import numpy as np
+        self._refresh_output_device_candidates()
         candidates = list(self._output_device_candidates or [self._output_device, None])
         if self._output_device is not None and self._output_device not in candidates:
             candidates.insert(0, self._output_device)
@@ -628,25 +651,54 @@ class AudioSession:
         if output is not None:
             try:
                 output.stop()
+            except Exception:
+                log.debug("Audio output stop failed", exc_info=True)
+            try:
                 output.close()
             except Exception:
-                pass
+                log.debug("Audio output close failed", exc_info=True)
+        self._active_output_device = None
 
-    async def close(self):
-        for task in tuple(self._playback_tasks):
-            task.cancel()
-        if self._playback_tasks:
-            await asyncio.gather(*self._playback_tasks, return_exceptions=True)
-        self._playback_tasks.clear()
-        if self.microphone is not None:
-            self.microphone.stop()
-            self.microphone = None
-        pc, self.pc = self.pc, None
-        if pc is not None:
-            try:
-                await pc.close()
-            except Exception:
-                log.debug("WebRTC peer close failed", exc_info=True)
-            await asyncio.sleep(0.05)
-        self._close_output()
-        self._pending_candidates.clear()
+    async def close(self, *, cancelled: bool = False):
+        if self._closing:
+            return
+        self._closing = True
+        interrupted = False
+        tasks = tuple(self._playback_tasks)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        try:
+            if tasks:
+                try:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                except asyncio.CancelledError:
+                    interrupted = True
+            self._playback_tasks.clear()
+            if self.microphone is not None:
+                try:
+                    self.microphone.stop()
+                except Exception:
+                    log.warning("Microphone track cleanup failed", exc_info=True)
+                self.microphone = None
+            pc, self.pc = self.pc, None
+            if pc is not None:
+                close_task = asyncio.create_task(pc.close())
+                try:
+                    await asyncio.shield(close_task)
+                except asyncio.CancelledError:
+                    interrupted = True
+                    try:
+                        await asyncio.shield(close_task)
+                    except Exception:
+                        log.debug("WebRTC peer close failed during cancellation", exc_info=True)
+                except Exception:
+                    log.debug("WebRTC peer close failed", exc_info=True)
+            self._close_output()
+            self._pending_candidates.clear()
+            if cancelled or interrupted:
+                log.info("Audio session cleanup completed (cancelled=%s interrupted=%s).", cancelled, interrupted)
+        finally:
+            self._closing = False
+        if interrupted:
+            raise asyncio.CancelledError()

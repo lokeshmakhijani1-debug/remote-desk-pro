@@ -718,6 +718,11 @@ async def run_once(args, stop_event=None):
                 set_status("Outgoing audio call offered to phone viewer")
             except Exception as exc:
                 log.warning("Host-initiated audio call failed: %s", exc, exc_info=True)
+                try:
+                    try: from agent.notifications import speak_alert
+                    except ImportError: from notifications import speak_alert
+                    speak_alert("Audio call failed. Check the microphone, speakers, and connection.")
+                except Exception: pass
                 await ws.send(json.dumps({"type": "audio_call_error", "detail": "Host could not start audio call"}))
 
         async def ui_toggle_host_audio_mute():
@@ -1056,6 +1061,11 @@ async def run_once(args, stop_event=None):
                                 await audio_session.add_ice_candidate(audio_pending_ice.pop(0))
                         except Exception as exc:
                             log.warning('Host audio negotiation failed; screen sharing remains active: ' + str(exc))
+                            try:
+                                try: from agent.notifications import speak_alert
+                                except ImportError: from notifications import speak_alert
+                                speak_alert("Audio connection failed. Screen sharing is still active.")
+                            except Exception: pass
                             if audio_session is not None:
                                 await audio_session.close()
                                 audio_session = None
@@ -1089,11 +1099,13 @@ async def run_once(args, stop_event=None):
                 elif message.get('type') == 'audio_call_rejected':
                     set_status('Phone viewer declined the host audio call')
                 elif message.get('type') in ('audio_call_error', 'audio_call_hangup'):
-                    if audio_offer_task:
+                    if audio_offer_task and not audio_offer_task.done():
                         audio_offer_task.cancel()
+                        await asyncio.gather(audio_offer_task, return_exceptions=True)
+                    audio_offer_task = None
                     audio_pending_ice.clear()
                     if audio_session is not None:
-                        await audio_session.close()
+                        await audio_session.close(cancelled=True)
                         audio_session = None
                     if message.get('type') == 'audio_call_error':
                         set_status('Audio call ended because the phone could not start audio')
@@ -1150,11 +1162,13 @@ async def run_once(args, stop_event=None):
                         await ws.send(json.dumps({"type": "recording_status", "active": False,
                                                   "detail": "Recording command failed: " + str(exc)[:180]}))
                 elif message.get('type') == 'viewer_left':
-                    if audio_offer_task:
+                    if audio_offer_task and not audio_offer_task.done():
                         audio_offer_task.cancel()
+                        await asyncio.gather(audio_offer_task, return_exceptions=True)
+                    audio_offer_task = None
                     audio_pending_ice.clear()
                     if audio_session is not None:
-                        await audio_session.close()
+                        await audio_session.close(cancelled=True)
                         audio_session = None
                     _set_privacy_screen_active(False)
                     release_all_inputs()

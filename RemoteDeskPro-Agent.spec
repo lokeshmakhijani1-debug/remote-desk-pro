@@ -5,12 +5,12 @@ datas = []
 binaries = []
 hiddenimports = [
     "screen_stream", "host_controls", "workflow_engine", "telemetry",
-    "privacy_overlay", "session_recorder", "resumable_transfer",
+    "privacy_overlay", "session_recorder", "resumable_transfer", "agent.local_workflow", "agent.virtual_desktop",
     "websockets.asyncio.client", "websockets.asyncio.connection",
-    "win32gui", "win32process", "win32api", "win32con", "certifi",
-    "av", "aiortc", "sounddevice", "webview",
+    "win32gui", "win32process", "win32api", "win32con", "pythoncom", "pywintypes", "certifi",
+    "av", "aiortc", "sounddevice", "webview", "pynput", "pynput.keyboard", "pynput.mouse",
 ]
-for package in ("aiortc", "av", "sounddevice", "webview", "websockets"):
+for package in ("aiortc", "av", "sounddevice", "webview", "websockets", "pynput"):
     package_datas, package_binaries, package_hiddenimports = collect_all(package)
     datas += package_datas
     binaries += package_binaries

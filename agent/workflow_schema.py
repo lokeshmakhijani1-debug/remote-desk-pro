@@ -18,7 +18,7 @@ VERIFY_TYPES = frozenset({'uia', 'ocr', 'template', 'window_title', 'url'})
 SAFE_KEYS = frozenset({'ctrl', 'alt', 'shift', 'win', 'enter', 'tab', 'esc', 'backspace', 'delete',
                        'up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown', 'space'})
 SHORTCUT_MODIFIERS = frozenset({'ctrl', 'alt', 'shift', 'win'})
-SHORTCUT_LETTERS = frozenset('acvxzysf')
+SHORTCUT_LETTERS = frozenset('acvxzysfnd')
 IDENTIFIER = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,63}$')
 
 

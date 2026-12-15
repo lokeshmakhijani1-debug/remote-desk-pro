@@ -3,10 +3,12 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('backend', 'backend'), ('agent', 'agent'), ('desktop_app', 'desktop_app')]
 binaries = []
-hiddenimports = ['desktop_app']
+hiddenimports = ['desktop_app', 'agent.local_workflow', 'agent.virtual_desktop', 'pynput.keyboard', 'pynput.mouse', 'pythoncom', 'pywintypes']
 tmp_ret = collect_all('uvicorn')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('fastapi')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('pynput')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 

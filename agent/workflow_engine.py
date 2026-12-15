@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import csv, io
-import json, os, re, sys, threading, time, uuid
+import json, logging, os, re, sys, threading, time, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +16,7 @@ except ModuleNotFoundError:
     from agent.adaptive_replay import resolve_target, wait_for_anchor, wait_for_target_stability, dismiss_known_popups, clear_input_and_verify, detect_human_intervention, dismiss_common_popups, load_pytesseract, wait_until
     from agent import verification, workflow_schema
 
+logger=logging.getLogger("remote-desk-agent.workflow")
 _SECRET=re.compile(r"(?i)(password|passwd|secret|token|otp|credential|api[_-]?key)")
 _PLACEHOLDER=re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 
@@ -116,7 +117,7 @@ class WorkflowRecorder:
     def __init__(self,root:Path|None=None)->None:
         self.root=Path(root) if root else workflow_directory(); self._lock=threading.RLock()
         self._enabled=False; self._text_opt_in=False; self._steps:list[dict[str,Any]]=[]; self._last=0.0
-        self._screen={"width":0,"height":0}; self.last_saved:Path|None=None; self._pressed_keys:set[str]=set()
+        self._screen={"width":0,"height":0,"origin_x":0,"origin_y":0}; self.last_saved:Path|None=None; self._pressed_keys:set[str]=set()
     @property
     def enabled(self)->bool:
         with self._lock: return self._enabled
@@ -126,14 +127,17 @@ class WorkflowRecorder:
                 self._text_opt_in=text_opt_in is True
                 self._steps=[]; self._pressed_keys.clear(); self._last=time.monotonic()
                 try:
-                    import pyautogui
-                    size=pyautogui.size(); self._screen={"width":int(size.width),"height":int(size.height)}
-                except Exception: self._screen={"width":0,"height":0}
+                    from agent.virtual_desktop import get_virtual_bounds
+                    left,top,width,height=get_virtual_bounds()
+                    self._screen={"width":int(width),"height":int(height),"origin_x":int(left),"origin_y":int(top)}
+                except Exception: self._screen={"width":0,"height":0,"origin_x":0,"origin_y":0}
                 self._enabled=True; return None
             if not enabled and self._enabled:
                 self._enabled=False; return self._save_locked()
             return None
     def record_control(self,message:dict[str,Any])->None:
+        if os.getenv("RDP_ASSISTANT_AUTOMATION_ACTIVE","").lower() in {"1","true","yes"}:
+            return
         event=message.get("event")
         if event not in {"mouse_down","key_down","key_up","mouse_scroll","text"}: return
         with self._lock:
@@ -150,16 +154,25 @@ class WorkflowRecorder:
                 return
             if event in {"key_down","key_up"}:
                 typed=str(message.get("key",""))
+                if event=="key_up" and len(typed)==1:
+                    return
                 if len(typed)==1:
                     letter=typed.casefold()
-                    modifiers=self._pressed_keys & {"ctrl","alt","win"}
+                    modifiers=self._pressed_keys & {"ctrl","alt","shift","win"}
                     if not modifiers and self._text_opt_in:
                         if event=="key_down": self._record_text(typed)
                         return
-                    if (event=="key_down" and modifiers=={"ctrl"} and letter!="a"
-                            and letter in workflow_schema.SHORTCUT_LETTERS):
-                        self._steps.append({"action":"shortcut","keys":["ctrl",letter],"delay_ms":0,"context":_active_context()})
+                    if not modifiers:
                         return
+                    if event=="key_down" and modifiers and letter in workflow_schema.SHORTCUT_LETTERS and not (modifiers=={"ctrl"} and letter=="a"):
+                        keys=[name for name in ("ctrl","alt","shift","win") if name in modifiers]+[letter]
+                        try:
+                            workflow_schema.shortcut_keys(keys)
+                        except ValueError:
+                            pass
+                        else:
+                            self._steps.append({"action":"shortcut","keys":keys,"delay_ms":0,"context":_active_context()})
+                            return
             now=time.monotonic()
             context=_active_context()
             if self._steps and self._steps[-1].get("context")!=context and len(self._steps)<MAX_STEPS:
@@ -178,8 +191,8 @@ class WorkflowRecorder:
                         x=(px-left)/(right-left); y=(py-top)/(bottom-top); mode="window"
                 step.update({"x":round(float(x),6),"y":round(float(y),6),"coordinate_mode":mode,"button":{0:"left",1:"middle",2:"right"}.get(message.get("button"),"left")})
                 if self._screen["width"] and self._screen["height"]:
-                    anchor=_semantic_anchor_at(round(float(message.get("x",0))*self._screen["width"]),
-                                               round(float(message.get("y",0))*self._screen["height"]))
+                    anchor=_semantic_anchor_at(self._screen["origin_x"]+round(float(message.get("x",0))*self._screen["width"]),
+                                               self._screen["origin_y"]+round(float(message.get("y",0))*self._screen["height"]))
                     if anchor:
                         step["anchor"]=anchor
             elif event in {"key_down","key_up"}:
@@ -195,7 +208,10 @@ class WorkflowRecorder:
                     if normalized in {"ctrl","control","alt","shift","win"}:
                         self._pressed_keys.discard("ctrl" if normalized=="control" else normalized)
                 # Printable keys are deliberately not persisted; Ctrl+A becomes a safe clear action.
-                if len(key)>1 or normalized in {"ctrl","control","alt","shift","win"}:
+                if (len(key)>1 or normalized in {"ctrl","control","alt","shift","win"}
+                        or (event=="key_down" and self._pressed_keys & {"ctrl","alt","win"}
+                            and len(key)==1 and key.casefold() in workflow_schema.SHORTCUT_LETTERS
+                            and not (key.casefold()=="a" and "ctrl" in self._pressed_keys))):
                     step["key"]=key
                 step["input_state"]=_focused_input_state()
             else:
@@ -309,14 +325,15 @@ class WorkflowReplayEngine:
                batch_records:list[dict[str,Any]]|None=None, csv_text:str|None=None, workflow_id:Any=None, extracted_buffer:dict[str,Any]|None=None,
                run_id:str|None=None, checkpoint_path:Path|None=None, resume:bool=False,
                resume_event=None, status_callback=None, human_detector=None,
-               click_verifier=None, vision_resolver=None, verifier=None, extractor=None, action_verifier=None)->dict[str,Any]:
+               click_verifier=None, vision_resolver=None, verifier=None, extractor=None, action_verifier=None,
+               require_semantic_targets:bool=False)->dict[str,Any]:
         target=Path(path) if path else self.latest()
         if target is None or not target.is_file():
             raise FileNotFoundError('No saved workflow was found.')
         data=json.loads(target.read_text(encoding='utf-8'))
         # Convert repo-2 schema-v1 action vocabulary while preserving native RDP v1.
         source_steps=data.get('steps') if isinstance(data,dict) else None
-        if (data.get('schema_version')==1 and data.get('coordinate_space')=='normalized_0_to_1' and isinstance(source_steps,list) and source_steps and any(isinstance(item,dict) and item.get('action') in {'open_app','focus_window','wait','mouse_move','click','type_text','shortcut','key_press','ocr_check'} for item in source_steps)):
+        if (data.get('schema_version')==1 and data.get('coordinate_space')=='normalized_0_to_1' and isinstance(source_steps,list) and source_steps and any(isinstance(item,dict) and item.get('action') in {'open_app','focus_window','wait','mouse_move','click','scroll','type_text','shortcut','key_press','ocr_check'} for item in source_steps)):
             try:
                 from agent.repo2_workflow_adapter import convert_repo2_document
             except ImportError:
@@ -332,7 +349,16 @@ class WorkflowReplayEngine:
             return {'steps':len(steps),'executed':0,'dry_run':True,'warnings':[],'adaptations':[],'cancelled':False}
         import pyautogui
         pyautogui.FAILSAFE=True
-        width,height=pyautogui.size()
+        recorded_screen=data.get("recorded_screen") if isinstance(data.get("recorded_screen"),dict) else {}
+        if "origin_x" in recorded_screen and "origin_y" in recorded_screen:
+            try:
+                from agent.virtual_desktop import get_virtual_bounds
+                origin_x,origin_y,width,height=get_virtual_bounds()
+            except Exception:
+                size=pyautogui.size(); origin_x=origin_y=0; width,height=map(int,size)
+        else:
+            # Older workflows were recorded against the primary display only.
+            size=pyautogui.size(); origin_x=origin_y=0; width,height=map(int,size)
         if csv_text is not None:
             if batch_records:
                 raise ValueError('Supply batch_records or csv_text, not both.')
@@ -369,17 +395,27 @@ class WorkflowReplayEngine:
                     checkpoint_variables=saved['variables']
                 if isinstance(saved.get('extracted_buffer'),dict):
                     checkpoint_extracted=saved['extracted_buffer']
-        st=SimpleNamespace(gui=pyautogui,size=(width,height),version=version,cancel=cancel_event,
+        st=SimpleNamespace(gui=pyautogui,size=(width,height),origin=(origin_x,origin_y),version=version,cancel=cancel_event,
             resume_event=resume_event,status=status_callback,popup=popup_handler,waiter=readiness_waiter,
             uia=uia_resolver,ocr=ocr_resolver,vision=vision_resolver,click_verifier=click_verifier,
-            detector=human_detector,extractor=extractor,warnings=[],adaptations=[],pressed=set(),
+            detector=human_detector,extractor=extractor,require_semantic_targets=bool(require_semantic_targets),warnings=[],adaptations=[],pressed=set(),
             popup_events=0,variables={},extracted=dict(checkpoint_extracted),private=set())
-        executed=0; cancelled=False; failed_step=None
+        executed=0; cancelled=False; failed_step=None; failure_reason=None
 
         def fail(index,reason):
+            nonlocal failure_reason
             message=f'Step {index+1}: {reason}'[:240]
+            failure_reason=message
+            logger.error("Workflow replay failure_reason=%s workflow=%s", message, target.name)
             st.warnings.append(message)
             if status_callback:status_callback('step_failed',message)
+            try:
+                from agent.notifications import speak_alert
+            except ImportError:
+                try: from notifications import speak_alert
+                except ImportError: speak_alert=None
+            if speak_alert:
+                speak_alert("Workflow needs attention. "+message)
 
         _com_inited = False
         if os.name == "nt":
@@ -442,7 +478,7 @@ class WorkflowReplayEngine:
         return {'steps':len(steps),'executed':executed,'dry_run':False,'warnings':st.warnings,
                 'adaptations':st.adaptations,'popup_events_handled':st.popup_events,'cancelled':cancelled,
                 'status':'cancelled' if cancelled else 'failed' if failed_step is not None else 'completed',
-                'failed_step_index':failed_step,'extracted_buffer':{k:v for k,v in st.extracted.items() if k not in st.private},
+                'failed_step_index':failed_step,'failure_reason':failure_reason or ("cancelled_by_user" if cancelled else None),'extracted_buffer':{k:v for k,v in st.extracted.items() if k not in st.private},
                 'workflow_id':workflow_id,'run_id':run_id,'checkpoint_path':str(cp),'row_cursor':row_cursor,
                 'last_completed_step_index':last_completed}
 
@@ -468,6 +504,12 @@ class WorkflowReplayEngine:
 
     def _pause(self,st,challenge:str)->str|None:
         detail=f'Human verification required ({challenge[:80]}). Complete it, then resume.'
+        try:
+            from agent.notifications import speak_alert
+        except ImportError:
+            try: from notifications import speak_alert
+            except ImportError: speak_alert=None
+        if speak_alert: speak_alert("Human intervention required. "+challenge)
         if st.resume_event is None:
             if st.status:st.status('human_intervention_required',detail)
             st.warnings.append(detail)
@@ -487,8 +529,11 @@ class WorkflowReplayEngine:
         return False
 
     def _resolve(self,step,bounds,st,strategy=None):
-        return resolve_target(step,st.size,bounds,uia_resolver=st.uia,ocr_resolver=st.ocr,
+        result=resolve_target(step,st.size,bounds,uia_resolver=st.uia,ocr_resolver=st.ocr,
                               vision_resolver=st.vision,strategy=strategy)
+        if getattr(st,'require_semantic_targets',False) and result.get('strategy') in {'relative','normalized'}:
+            return {'x':0,'y':0,'strategy':'unresolved','attempts':result.get('attempts',[])}
+        return result
 
     def _click(self,step,index,bounds,st,button='left')->str|None:
         anchor=step.get('anchor') if isinstance(step.get('anchor'),dict) else {}
@@ -499,19 +544,25 @@ class WorkflowReplayEngine:
                 timeout,uia_resolver=st.uia,ocr_resolver=st.ocr):
             st.adaptations.append({'step':index+1,'strategy':'anchor_wait_timeout'})
         if (anchor or step.get('intent')) and 'vision' not in tiers:tiers.append('vision')
-        if 'x' in step and 'y' in step:tiers.append('relative')
+        if 'x' in step and 'y' in step and not getattr(st,'require_semantic_targets',False):tiers.append('relative')
+        if getattr(st,'require_semantic_targets',False) and not tiers:
+            return 'Semantic target is required; coordinate-only action blocked'
         last_error=None; attempts=[]
         for attempt,strategy in enumerate(tiers):
             if st.cancel is not None and st.cancel.is_set():return 'cancelled'
             if attempt:time.sleep(min(0.25*(2**(attempt-1)),1.0))
             resolved=self._resolve(step,bounds,st,strategy)
-            if (resolved.get('strategy')=='unresolved' or not isinstance(resolved.get('x'),int)
+            if (resolved.get('strategy')=='unresolved'
+                    or (getattr(st,'require_semantic_targets',False) and resolved.get('strategy') in {'relative','normalized'})
+                    or not isinstance(resolved.get('x'),int)
                     or not isinstance(resolved.get('y'),int)):
                 continue
             reported=resolved.get('attempts',[])
             attempts.extend(reported if isinstance(reported,list) else [str(reported)])
             try:
-                st.gui.click(resolved['x'],resolved['y'],button=button)
+                px,py=resolved['x'],resolved['y']
+                if resolved.get('strategy')=='relative': px+=st.origin[0]; py+=st.origin[1]
+                st.gui.click(px,py,button=button)
                 if st.click_verifier is not None and not st.click_verifier(step,resolved):
                     raise RuntimeError('Click response was not verified')
                 st.adaptations.append({'step':index+1,'strategy':resolved['strategy'],'attempts':attempts,'retry':attempt})
@@ -521,6 +572,8 @@ class WorkflowReplayEngine:
         return 'Click failed: '+str(last_error or 'target unresolved')[:120]
 
     def _drag(self,step,bounds,st)->str|None:
+        if getattr(st,'require_semantic_targets',False):
+            return 'Drag action blocked in assistant mode; semantic drag targets are not supported'
         values=(step.get('start_x',step.get('x')),step.get('start_y',step.get('y')),step.get('end_x'),step.get('end_y'))
         if not all(isinstance(v,(int,float)) and math.isfinite(v) and 0<=v<=1 for v in values):
             return 'Invalid drag coordinates'
@@ -530,8 +583,9 @@ class WorkflowReplayEngine:
         if bounds and step.get('coordinate_mode')=='window':left,top,right,bottom=bounds
         sx,sy,ex,ey=(round(a+v*(b-a)) for v,a,b in zip(values,(left,top,left,top),(right,bottom,right,bottom)))
         seconds=max(0.0,min(5.0,float(step.get('duration_ms',300))/1000))
-        st.gui.moveTo(sx,sy)
-        st.gui.dragTo(ex,ey,duration=seconds,button=button)
+        offset=(0,0) if bounds and step.get('coordinate_mode')=='window' else st.origin
+        st.gui.moveTo(sx+offset[0],sy+offset[1])
+        st.gui.dragTo(ex+offset[0],ey+offset[1],duration=seconds,button=button)
         return None
 
     def _run_step(self,step,index,st)->str|None:
@@ -550,7 +604,8 @@ class WorkflowReplayEngine:
                              max_scroll_attempts=int(step.get('max_scroll_attempts',5)))
             except TypeError:
                 ready=waiter(step['wait_for'],seconds)
-            if not ready:return 'Readiness condition timed out'
+            if not ready:
+                st.warnings.append(f"Step {step.get('step_index', 0) + 1}: readiness condition timed out; continuing")
         elif self._sleep(st,max(0,min(30000,int(step.get('delay_ms',0))))/1000):
             return 'cancelled'
         if st.cancel is not None and st.cancel.is_set():return 'cancelled'
@@ -599,7 +654,9 @@ class WorkflowReplayEngine:
         if action=='mouse_move':
             resolved=self._resolve(step,bounds,st)
             if resolved.get('strategy')=='unresolved':return 'Target unresolved'
-            gui.moveTo(resolved['x'],resolved['y']);return None
+            px,py=resolved['x'],resolved['y']
+            if resolved.get('strategy')=='relative': px+=st.origin[0]; py+=st.origin[1]
+            gui.moveTo(px,py);return None
         if action in {'paste_text','text'}:
             value=step.get('text')
             if not isinstance(value,str) or len(value)>10000:return 'Invalid runtime paste text'
@@ -623,7 +680,9 @@ class WorkflowReplayEngine:
             if anchor or ('x' in step and 'y' in step):
                 resolved=self._resolve(step,bounds,st)
                 if resolved.get('strategy')=='unresolved':return 'Input target unresolved'
-                gui.click(resolved['x'],resolved['y'])
+                px,py=resolved['x'],resolved['y']
+                if resolved.get('strategy')=='relative': px+=st.origin[0]; py+=st.origin[1]
+                gui.click(px,py)
                 st.adaptations.append({'step':index+1,'strategy':resolved['strategy']})
             if not clear_input_and_verify(None,lambda:gui.hotkey('ctrl','a')):
                 return 'Input focus could not be verified'
@@ -647,7 +706,9 @@ class WorkflowReplayEngine:
         if action=='mouse_scroll':
             if 'x' in step and 'y' in step:
                 resolved=self._resolve(step,bounds,st)
-                gui.moveTo(resolved['x'],resolved['y'])
+                px,py=resolved['x'],resolved['y']
+                if resolved.get('strategy')=='relative': px+=st.origin[0]; py+=st.origin[1]
+                gui.moveTo(px,py)
                 st.adaptations.append({'step':index+1,'strategy':resolved['strategy'],'attempts':resolved['attempts']})
             dx=float(step.get('delta_x',0));dy=float(step.get('delta_y',0))
             if not math.isfinite(dx) or not math.isfinite(dy) or abs(dx)>2400 or abs(dy)>2400:
