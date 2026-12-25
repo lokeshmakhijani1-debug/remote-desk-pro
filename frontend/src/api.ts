@@ -24,7 +24,7 @@ function formatApiError(detail: unknown): string {
  return "Request failed. Please check your details and try again.";
 }
 
-const PRODUCTION_API_ORIGIN = "https://remote-desk-pro-production.up.railway.app";
+const PRODUCTION_API_ORIGIN = "https://remote-desk-pro-pj29.onrender.com";
 const configuredApiOrigin = (import.meta.env.VITE_API_BASE_URL || "").trim();
 const isLocalApiOverride = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(configuredApiOrigin);
 const API_ORIGIN = import.meta.env.PROD
