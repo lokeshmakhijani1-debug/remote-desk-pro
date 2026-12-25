@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     app_secret_key:str="development-only-change-me-use-32-bytes-minimum"
     database_url:str="sqlite:///./remote_desk.db"
     cors_origins:str="http://localhost:5173"
-    public_base_url:str="https://remote-desk-pro-production.up.railway.app"
+    public_base_url:str="https://remote-desk-pro-pj29.onrender.com"
     stun_url:str="stun:stun.l.google.com:19302"
     turn_url:str=""
     turn_username:str=""
