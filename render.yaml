@@ -34,6 +34,14 @@ services:
         sync: false
       - key: TURN_CREDENTIAL
         sync: false
+      - key: TURN_SHARED_SECRET
+        sync: false
+      - key: TURN_CREDENTIAL_TTL_SECONDS
+        value: "3600"
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
       - key: SESSION_TTL_SECONDS
         value: "2592000"
       - key: DEVICE_PASSWORD_TTL_SECONDS
