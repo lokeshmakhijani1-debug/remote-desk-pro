@@ -467,3 +467,52 @@ def test_t30_manifest_exposes_render_git_sha_and_frontend_serving_is_build_aware
     assert 'StaticFiles(directory=str(frontend_dist), html=True, check_dir=True)' in source
     html = _source("frontend/index.html")
     assert 'name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover"' in html
+
+
+def test_verification_failure_checkpoints_and_calls_human_hook(tmp_path, monkeypatch):
+    fake = types.SimpleNamespace(
+        FAILSAFE=True, KEYBOARD_KEYS={"ctrl", "tab", "enter"},
+        size=lambda: (1000, 800),
+        click=lambda *_a, **_k: None,
+        hotkey=lambda *_a, **_k: None,
+        keyDown=lambda *_a, **_k: None,
+        keyUp=lambda *_a, **_k: None,
+        moveTo=lambda *_a, **_k: None,
+        scroll=lambda *_a, **_k: None,
+    )
+    monkeypatch.setitem(sys.modules, "pyautogui", fake)
+    monkeypatch.setattr(workflow_engine, "detect_human_intervention", lambda: None)
+    monkeypatch.setattr(workflow_engine.WorkflowReplayEngine, "_focus_process",
+                        staticmethod(lambda *_: None))
+    monkeypatch.setattr(workflow_engine.time, "sleep", lambda *_: None)
+    path = tmp_path / "workflow_verification.json"
+    path.write_text(json.dumps({
+        "schema_version": 1, "coordinate_space": "normalized_0_to_1",
+        "steps": [{"action": "checkpoint"}, {"action": "checkpoint"},
+                  {"action": "checkpoint"}],
+    }), encoding="utf-8")
+    verification_calls = []
+    human_calls = []
+
+    def verify(_step, _before, _after):
+        verification_calls.append(True)
+        return len(verification_calls) == 1
+
+    def human_hook(step, index, reason):
+        human_calls.append((step["action"], index, reason))
+
+    result = workflow_engine.WorkflowReplayEngine(tmp_path).replay(
+        path, run_id="verification-human",
+        action_verifier=verify, human_hook=human_hook,
+    )
+    assert result["status"] == "failed"
+    assert result["executed"] == 1
+    assert result["failed_step_index"] == 1
+    assert human_calls and human_calls[0][1] == 1
+    assert "verification failed" in human_calls[0][2].casefold()
+
+    checkpoint = json.loads(Path(result["checkpoint_path"]).read_text())
+    assert checkpoint["last_completed_step_index"] == 0
+    events = [json.loads(line) for line in Path(result["replay_log_path"]).read_text().splitlines()]
+    assert [event["result"] for event in events] == ["success", "failed"]
+    assert events[-1]["failure_reason"] == "Post-action verification failed"
