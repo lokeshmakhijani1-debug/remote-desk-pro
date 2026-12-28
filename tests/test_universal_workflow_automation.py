@@ -388,3 +388,39 @@ def test_click_verification_failure_self_heals_using_next_strategy(tmp_path, mon
     assert strategies[:2] == ["uia", "ocr"]
     assert fake.click.call_count == 2
     assert result["executed"] == 1
+
+
+def test_text_recording_requires_explicit_opt_in_and_replay_opt_in(tmp_path, monkeypatch):
+    import sys
+    import agent.session_recorder as session_recorder
+
+    monkeypatch.setattr(workflow_engine, "_focused_is_password", lambda: False)
+    denied = session_recorder.SessionRecorder("device", "viewer", text_opt_in=False)
+    allowed = session_recorder.SessionRecorder("device", "viewer", text_opt_in=True)
+    assert denied._may_record_text("hello") is False
+    assert allowed._may_record_text("hello") is True
+
+    fake = _fake_pyautogui(monkeypatch)
+    clipboard = {"value": ""}
+    monkeypatch.setitem(sys.modules, "pyperclip", SimpleNamespace(
+        paste=lambda: clipboard["value"],
+        copy=lambda value: clipboard.update(value=str(value)),
+    ))
+    path = tmp_path / "workflow_text_v2.json"
+    path.write_text(json.dumps({
+        "schema_version": 2, "coordinate_space": "normalized_0_to_1",
+        "steps": [{"id": "text-1", "action": "paste", "value": "hello",
+                   "text_opt_in": True}],
+    }), encoding="utf-8")
+
+    denied_replay = WorkflowReplayEngine(tmp_path).replay(path, run_id="text-denied")
+    assert denied_replay["status"] == "failed"
+    assert denied_replay["executed"] == 0
+    assert "explicit allow_text_replay=True" in denied_replay["failure_reason"]
+
+    allowed_replay = WorkflowReplayEngine(tmp_path).replay(
+        path, run_id="text-allowed", allow_text_replay=True
+    )
+    assert allowed_replay["status"] == "completed"
+    assert allowed_replay["executed"] == 1
+    fake.hotkey.assert_called_once_with("ctrl", "v")
