@@ -326,7 +326,8 @@ class WorkflowReplayEngine:
                run_id:str|None=None, checkpoint_path:Path|None=None, resume:bool=False,
                resume_event=None, status_callback=None, human_detector=None,
                click_verifier=None, vision_resolver=None, verifier=None, extractor=None, action_verifier=None,
-               require_semantic_targets:bool=False)->dict[str,Any]:
+               require_semantic_targets:bool=False, allow_text_replay:bool=False,
+               human_hook=None)->dict[str,Any]:
         target=Path(path) if path else self.latest()
         if target is None or not target.is_file():
             raise FileNotFoundError('No saved workflow was found.')
@@ -401,6 +402,22 @@ class WorkflowReplayEngine:
             detector=human_detector,extractor=extractor,require_semantic_targets=bool(require_semantic_targets),warnings=[],adaptations=[],pressed=set(),
             popup_events=0,variables={},extracted=dict(checkpoint_extracted),private=set())
         executed=0; cancelled=False; failed_step=None; failure_reason=None
+        replay_log=self.root/'replay_logs'/(safe_workflow_id+'_'+run_id+'.jsonl')
+
+        def log_step(index, step, result, reason=None):
+            record={"workflow_id":workflow_id,"run_id":run_id,"step_index":index,
+                    "action":str(step.get("action",""))[:40],
+                    "timestamp":datetime.now(timezone.utc).isoformat(),
+                    "result":result,"checkpoint_path":str(cp),
+                    "last_completed_step_index":last_completed,
+                    "failure_reason":str(reason)[:240] if reason else None}
+            try:
+                replay_log.parent.mkdir(parents=True,exist_ok=True)
+                with replay_log.open("a",encoding="utf-8") as stream:
+                    stream.write(json.dumps(record,ensure_ascii=False,sort_keys=True)+"\\n")
+                    stream.flush()
+            except OSError:
+                logger.exception("Unable to append workflow replay log path=%s",replay_log)
 
         def fail(index,reason):
             nonlocal failure_reason
@@ -444,11 +461,17 @@ class WorkflowReplayEngine:
                     if missing:
                         failed_step=index; fail(index,'Unresolved variable(s): '+', '.join(sorted(missing))); break
                     try:
-                        if version==2: step=workflow_schema.runtime_step(step)
-                        outcome=self._run_step(step,index,st)
+                        if version==2:
+                            step=workflow_schema.runtime_step(step)
+                            if step.get("action")=="paste_text" and not allow_text_replay:
+                                outcome="Text replay requires explicit allow_text_replay=True consent"
+                            else:
+                                outcome=self._run_step(step,index,st)
+                        else:
+                            outcome=self._run_step(step,index,st)
                         if outcome is None and action_verifier is not None and step.get('action')!='mouse_down':
                             if not action_verifier(step,None,None):
-                                st.warnings.append(f'Post-action verification failed at step {index+1}')
+                                outcome='Post-action verification failed'
                         if outcome is None and isinstance(step.get('verify'),dict):
                             if not verification.wait_verify(step['verify'],verifier,cancel_event):
                                 outcome='Verification failed'
@@ -458,12 +481,21 @@ class WorkflowReplayEngine:
                     if outcome=='cancelled':
                         cancelled=True; break
                     if outcome is not None:
-                        failed_step=index; fail(index,outcome); break
+                        failed_step=index
+                        log_step(index,step,"failed",outcome)
+                        fail(index,outcome)
+                        if "verification" in str(outcome).casefold() and human_hook is not None:
+                            try:
+                                human_hook(step,index,str(outcome))
+                            except Exception:
+                                logger.exception("Workflow human escalation hook failed workflow=%s step=%s",workflow_id,index+1)
+                        break
                     executed+=1
                     last_completed=index
                     persist={k:v for k,v in st.variables.items() if k not in st.private}
                     row_cursor=max(row_cursor,batch_index+1)
                     self._save_checkpoint(cp,workflow_id=workflow_id,run_id=run_id,batch_index=batch_index,step_index=index,variables=persist,extracted_buffer={k:v for k,v in st.extracted.items() if k not in st.private})
+                    log_step(index,step,"success")
                 if cancelled or failed_step is not None: break
                 row_cursor=max(row_cursor,batch_index+1)
                 resume_step=-1
@@ -479,7 +511,7 @@ class WorkflowReplayEngine:
                 'adaptations':st.adaptations,'popup_events_handled':st.popup_events,'cancelled':cancelled,
                 'status':'cancelled' if cancelled else 'failed' if failed_step is not None else 'completed',
                 'failed_step_index':failed_step,'failure_reason':failure_reason or ("cancelled_by_user" if cancelled else None),'extracted_buffer':{k:v for k,v in st.extracted.items() if k not in st.private},
-                'workflow_id':workflow_id,'run_id':run_id,'checkpoint_path':str(cp),'row_cursor':row_cursor,
+                'workflow_id':workflow_id,'run_id':run_id,'checkpoint_path':str(cp),'replay_log_path':str(replay_log),'row_cursor':row_cursor,
                 'last_completed_step_index':last_completed}
 
     @staticmethod
