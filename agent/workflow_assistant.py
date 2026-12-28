@@ -55,7 +55,7 @@ class GroqWorkflowPlanner:
   payload={"model":os.getenv("RDP_PLANNER_MODEL","llama-3.3-70b-versatile"),"temperature":0,
    "response_format":{"type":"json_object"},"messages":[{"role":"system","content":"Conservative desktop workflow planner. Select an existing semantic workflow or propose a bounded semantic-only plan. Never execute actions."},{"role":"user","content":json.dumps(prompt)}]}
   req=Request(os.getenv("GROQ_BASE_URL","https://api.groq.com/openai/v1").rstrip("/")+"/chat/completions",
-   data=json.dumps(payload).encode(),headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"})
+   data=json.dumps(payload).encode(),headers={"Authorization":"Bearer "+key,"Content-Type":"application/json","User-Agent":"RemoteDeskPro/1.0"})
   try:
    with urlopen(req,timeout=25) as r: body=json.loads(r.read(500000))
    result=json.loads(body["choices"][0]["message"]["content"])
