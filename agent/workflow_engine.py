@@ -414,7 +414,7 @@ class WorkflowReplayEngine:
             try:
                 replay_log.parent.mkdir(parents=True,exist_ok=True)
                 with replay_log.open("a",encoding="utf-8") as stream:
-                    stream.write(json.dumps(record,ensure_ascii=False,sort_keys=True)+"\\n")
+                    stream.write(json.dumps(record,ensure_ascii=False,sort_keys=True)+"\n")
                     stream.flush()
             except OSError:
                 logger.exception("Unable to append workflow replay log path=%s",replay_log)
