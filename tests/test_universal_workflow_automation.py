@@ -388,3 +388,76 @@ def test_click_verification_failure_self_heals_using_next_strategy(tmp_path, mon
     assert strategies[:2] == ["uia", "ocr"]
     assert fake.click.call_count == 2
     assert result["executed"] == 1
+
+
+def test_text_recording_requires_explicit_opt_in_and_replay_opt_in(tmp_path, monkeypatch):
+    import sys
+    import agent.session_recorder as session_recorder
+
+    monkeypatch.setattr(workflow_engine, "_focused_is_password", lambda: False)
+    denied = session_recorder.SessionRecorder("device", "viewer", text_opt_in=False)
+    allowed = session_recorder.SessionRecorder("device", "viewer", text_opt_in=True)
+    assert denied._may_record_text("hello") is False
+    assert allowed._may_record_text("hello") is True
+
+    fake = _fake_pyautogui(monkeypatch)
+    clipboard = {"value": ""}
+    monkeypatch.setitem(sys.modules, "pyperclip", SimpleNamespace(
+        paste=lambda: clipboard["value"],
+        copy=lambda value: clipboard.update(value=str(value)),
+    ))
+    path = tmp_path / "workflow_text_v2.json"
+    path.write_text(json.dumps({
+        "schema_version": 2, "coordinate_space": "normalized_0_to_1",
+        "steps": [{"id": "text-1", "action": "paste", "value": "hello",
+                   "text_opt_in": True}],
+    }), encoding="utf-8")
+
+    denied_replay = WorkflowReplayEngine(tmp_path).replay(path, run_id="text-denied")
+    assert denied_replay["status"] == "failed"
+    assert denied_replay["executed"] == 0
+    assert "explicit allow_text_replay=True" in denied_replay["failure_reason"]
+
+    allowed_replay = WorkflowReplayEngine(tmp_path).replay(
+        path, run_id="text-allowed", allow_text_replay=True
+    )
+    assert allowed_replay["status"] == "completed"
+    assert allowed_replay["executed"] == 1
+    fake.hotkey.assert_called_once_with("ctrl", "v")
+
+
+def test_verification_failure_checkpoints_and_calls_human_hook(tmp_path, monkeypatch):
+    _fake_pyautogui(monkeypatch)
+    path = _workflow(tmp_path, [
+        {"action": "checkpoint"},
+        {"action": "checkpoint"},
+        {"action": "checkpoint"},
+    ])
+    verification_calls = []
+    human_calls = []
+
+    def verify(_step, _before, _after):
+        verification_calls.append(True)
+        return len(verification_calls) == 1
+
+    def human_hook(step, index, reason):
+        human_calls.append((step["action"], index, reason))
+
+    result = WorkflowReplayEngine(tmp_path).replay(
+        path, run_id="verification-human",
+        action_verifier=verify, human_hook=human_hook,
+    )
+
+    assert result["status"] == "failed"
+    assert result["executed"] == 1
+    assert result["failed_step_index"] == 1
+    assert human_calls and human_calls[0][1] == 1
+    assert "verification failed" in human_calls[0][2].casefold()
+
+    checkpoint = json.loads(__import__("pathlib").Path(result["checkpoint_path"]).read_text())
+    assert checkpoint["last_completed_step_index"] == 0
+
+    log_path = __import__("pathlib").Path(result["replay_log_path"])
+    events = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert [event["result"] for event in events] == ["success", "failed"]
+    assert events[-1]["failure_reason"] == "Post-action verification failed"
