@@ -565,12 +565,40 @@ class DesktopApp:
         threading.Thread(target=replay, daemon=True, name="RDPWorkflowReplay").start()
 
     def _replay_latest_workflow(self):
-        target = self.workflow_engine.latest()
-        if target is None:
-            self.status_var.set("No saved workflow exists yet.")
+        root_dir = self.workflow_engine.root
+        files = sorted((f for f in root_dir.glob('*.json') if f.is_file() and not f.name.startswith('workflow_remote_')), key=lambda f: f.stat().st_mtime, reverse=True)
+        if not files:
+            self.status_var.set('No saved workflow exists yet.')
             return
-        self._replay_workflow_path(target)
-
+        picker = tk.Toplevel(self.root)
+        picker.title('Select workflow to replay')
+        picker.geometry('560x320')
+        picker.transient(self.root)
+        picker.grab_set()
+        tk.Label(picker, text='Choose a workflow to replay (newest first):', anchor='w').pack(fill='x', padx=10, pady=(10, 4))
+        lb = tk.Listbox(picker, width=75, height=11)
+        lb.pack(fill='both', expand=True, padx=10, pady=4)
+        for f in files:
+            try:
+                doc = json.loads(f.read_text(encoding='utf-8'))
+                wname = str(doc.get('name') or f.stem)
+                wsteps = len(doc.get('steps') or [])
+                lb.insert('end', f'{wname} ({wsteps} steps)  -  {f.name}')
+            except Exception:
+                lb.insert('end', f.name)
+        lb.selection_set(0)
+        def _run_selected(_event=None):
+            sel = lb.curselection()
+            if not sel:
+                return
+            chosen = files[sel[0]]
+            picker.destroy()
+            self._replay_workflow_path(chosen)
+        lb.bind('<Double-Button-1>', _run_selected)
+        btn_row = tk.Frame(picker)
+        btn_row.pack(fill='x', padx=10, pady=(4, 10))
+        tk.Button(btn_row, text='Replay Selected', command=_run_selected).pack(side='right', padx=(6, 0))
+        tk.Button(btn_row, text='Cancel', command=picker.destroy).pack(side='right')
     def _assistant_recording_active(self):
         return bool(self.workflow_recorder.enabled or self.local_workflow_capture.active)
 
