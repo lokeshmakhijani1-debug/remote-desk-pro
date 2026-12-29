@@ -402,13 +402,27 @@ class DesktopApp:
     def _toggle_local_workflow_recording(self):
         try:
             if self.local_workflow_capture.active:
-                target = self.local_workflow_capture.stop()
-                self.local_recording_var.set(False)
-                self.local_record_button.configure(text="Start local screen-action recording")
-                if self.local_workflow_capture.failure_reason:
-                    self.status_var.set("Local recording saved with warning: " + self.local_workflow_capture.failure_reason)
-                else:
-                    self.status_var.set("Local workflow saved on this device: " + (target.name if target else "no replayable actions"))
+                self.local_record_button.configure(state="disabled", text="Stopping and saving...")
+                self.status_var.set("Stopping local recording and saving workflow...")
+                def _stop_bg():
+                    err = None
+                    target = None
+                    try:
+                        target = self.local_workflow_capture.stop()
+                    except Exception as exc:
+                        err = exc
+                        logger.exception("Local workflow recording stop failed")
+                    def _finish():
+                        self.local_recording_var.set(False)
+                        self.local_record_button.configure(state="normal", text="Start local screen-action recording")
+                        if err is not None:
+                            messagebox.showerror("Local workflow recording failed", str(err), parent=self.root)
+                        elif self.local_workflow_capture.failure_reason:
+                            self.status_var.set("Local recording saved with warning: " + self.local_workflow_capture.failure_reason)
+                        else:
+                            self.status_var.set("Local workflow saved on this device: " + (target.name if target else "no replayable actions"))
+                    self.root.after(0, _finish)
+                threading.Thread(target=_stop_bg, daemon=True, name="RDPLocalRecStop").start()
                 return
             self.local_workflow_capture.start(text_opt_in=bool(self.local_text_opt_in_var.get()))
             self.local_recording_var.set(True)
