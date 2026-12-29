@@ -194,6 +194,8 @@ class WorkflowRecorder:
                             return
             now=time.monotonic()
             context=_active_context()
+            if str(context.get("process_name","")).casefold() in {"textinputhost.exe","dwm.exe"}:
+                return
             if self._steps and self._steps[-1].get("context")!=context and len(self._steps)<MAX_STEPS:
                 self._steps.append({"action":"checkpoint","delay_ms":0,"context":context})
             step={"action":event,"delay_ms":min(30000,max(0,round((now-self._last)*1000))),"context":context}
@@ -220,7 +222,10 @@ class WorkflowRecorder:
                 normalized=key.casefold()
                 if event=="key_down":
                     if normalized in {"ctrl","control","alt","shift","win"}:
-                        self._pressed_keys.add("ctrl" if normalized=="control" else normalized)
+                        mod_name="ctrl" if normalized=="control" else normalized
+                        if mod_name in self._pressed_keys:
+                            return
+                        self._pressed_keys.add(mod_name)
                     elif normalized=="a" and "ctrl" in self._pressed_keys:
                         step["action"]="clear_input"
                 else:
