@@ -571,6 +571,9 @@ class WorkflowReplayEngine:
             try:st.gui.keyUp(key)
             except Exception:st.warnings.append(f'Unable to release replay key: {key}')
             st.pressed.discard(key)
+        for mod in ('ctrl','ctrlleft','ctrlright','alt','altleft','altright','shift','shiftleft','shiftright','win','winleft','winright'):
+            try:st.gui.keyUp(mod)
+            except Exception:pass
 
     def _pause(self,st,challenge:str)->str|None:
         detail=f'Human verification required ({challenge[:80]}). Complete it, then resume.'
