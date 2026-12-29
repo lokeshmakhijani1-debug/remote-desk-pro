@@ -37,7 +37,7 @@ class GroqWorkflowPlanner:
   if not ctx.get("process_name") or not ctx.get("window_title"): raise WorkflowPlanningError("Active application/window cannot be identified safely.")
   active={"process_name":str(ctx["process_name"])[:100],"window_title":_EMAIL.sub("[redacted]",str(ctx["window_title"]))[:160]}
   root=self.root or workflow_directory(); candidates=[]
-  for path in sorted(root.glob("workflow_*.json"),key=lambda p:p.stat().st_mtime,reverse=True)[:30]:
+  for path in sorted((p for p in root.glob("*.json") if p.is_file()),key=lambda p:p.stat().st_mtime,reverse=True)[:30]:
    if path.name.startswith("workflow_remote_"): continue
    try:
     steps=_summary(json.loads(path.read_text(encoding="utf-8")))

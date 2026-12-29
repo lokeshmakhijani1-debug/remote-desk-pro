@@ -263,7 +263,7 @@ class WorkflowRecorder:
 class WorkflowReplayEngine:
     def __init__(self,root:Path|None=None)->None:self.root=Path(root) if root else workflow_directory()
     def latest(self)->Path|None:
-        files=sorted((p for p in self.root.glob("workflow_*.json") if not p.name.startswith("workflow_remote_")),
+        files=sorted((p for p in self.root.glob("*.json") if p.is_file() and not p.name.startswith("workflow_remote_")),
                      key=lambda p:p.stat().st_mtime,reverse=True)
         return files[0] if files else None
     @staticmethod
