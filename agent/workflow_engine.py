@@ -368,7 +368,25 @@ class WorkflowReplayEngine:
         if dry_run:
             return {'steps':len(steps),'executed':0,'dry_run':True,'warnings':[],'adaptations':[],'cancelled':False}
         import pyautogui
-        pyautogui.FAILSAFE=True
+        pyautogui.FAILSAFE=False
+        _stop_listener_done=threading.Event()
+        if cancel_event is None:
+            cancel_event=threading.Event()
+        if os.name=="nt":
+            def _emergency_hotkey_watch():
+                try:
+                    import ctypes
+                    user32=ctypes.windll.user32
+                    VK_CONTROL,VK_SHIFT,VK_Q=0x11,0x10,0x51
+                    while not _stop_listener_done.is_set() and not cancel_event.is_set():
+                        if (user32.GetAsyncKeyState(VK_CONTROL)&0x8000) and (user32.GetAsyncKeyState(VK_SHIFT)&0x8000) and (user32.GetAsyncKeyState(VK_Q)&0x8000):
+                            logger.warning("Emergency stop hotkey (Ctrl+Shift+Q) pressed; cancelling replay.")
+                            cancel_event.set()
+                            break
+                        _stop_listener_done.wait(0.05)
+                except Exception:
+                    logger.debug("Emergency stop hotkey listener unavailable",exc_info=True)
+            threading.Thread(target=_emergency_hotkey_watch,daemon=True,name="RDPEmergencyStop").start()
         recorded_screen=data.get("recorded_screen") if isinstance(data.get("recorded_screen"),dict) else {}
         if "origin_x" in recorded_screen and "origin_y" in recorded_screen:
             try:
@@ -519,6 +537,7 @@ class WorkflowReplayEngine:
                 row_cursor=max(row_cursor,batch_index+1)
                 resume_step=-1
         finally:
+            _stop_listener_done.set()
             self._release_keys(st)
             if _com_inited:
                 try:

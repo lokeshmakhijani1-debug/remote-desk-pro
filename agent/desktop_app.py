@@ -539,7 +539,7 @@ class DesktopApp:
             pass
         def replay():
             try:
-                self.root.after(0, lambda: self.status_var.set(f"Replay running ({target.name})... DO NOT touch mouse/keyboard."))
+                self.root.after(0, lambda: self.status_var.set(f"Replay running ({target.name})... Press Ctrl+Shift+Q to STOP."))
                 import time as _replay_time; _replay_time.sleep(0.35)
                 previous_guard = os.environ.get("RDP_ASSISTANT_AUTOMATION_ACTIVE")
                 os.environ["RDP_ASSISTANT_AUTOMATION_ACTIVE"] = "true"
