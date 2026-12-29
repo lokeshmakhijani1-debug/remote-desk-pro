@@ -596,13 +596,14 @@ class DesktopApp:
                             from agent.workflow_engine import _active_context
                         except ImportError:
                             from workflow_engine import _active_context
-                        current = _active_context()
+                        current = _active_context(exclude_pids={os.getpid()})
                         expected = plan["application"]
                         if str(current.get("process_name", "")).casefold() != expected["process_name"].casefold() or expected["window_title"].casefold() not in str(current.get("window_title", "")).casefold():
                             self.status_var.set("Active application/window changed since planning. No actions taken; plan again.")
                             return
-                    except Exception:
-                        self.status_var.set("Could not revalidate active window. No actions taken.")
+                    except Exception as exc:
+                        logger.exception('Could not revalidate active window for assistant workflow')
+                        messagebox.showerror('Goal planning failed', str(exc)[:300], parent=self.root)
                         return
                     detail = (f"Suggested workflow: {plan['path'].name}\nActive app: {plan['application']['process_name']}\n"
                               f"Window: {plan['application']['window_title']}\nConfidence: {plan['confidence']:.0%}\n"
@@ -614,8 +615,8 @@ class DesktopApp:
                 self.root.after(0, confirm)
             except Exception as exc:
                 message = str(exc)
-                logger.warning("Goal planning failed: %s", type(exc).__name__)
-                self.root.after(0, lambda: self.status_var.set("Goal planning failed: " + message[:180]))
+                logger.exception('Goal planning failed')
+                self.root.after(0, lambda message=message: messagebox.showerror('Goal planning failed', message[:300], parent=self.root))
                 try:
                     from agent.notifications import speak_alert
                 except ImportError:

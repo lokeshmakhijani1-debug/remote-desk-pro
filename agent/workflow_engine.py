@@ -29,16 +29,35 @@ def workflow_directory()->Path:
     base=Path(os.getenv("APPDATA",str(Path.home())))/"RemoteDeskPro"
     return base/"workflows"
 
-def _active_context()->dict[str,Any]:
-    context={"window_title":"","process_name":"","application":"","window_bounds":None}
-    if os.name!="nt": return context
+def _active_context(exclude_pids=None)->dict[str,Any]:
+    context={'window_title':'','process_name':'','application':'','window_bounds':None}
+    if os.name!='nt': return context
     try:
         import win32gui,win32process,psutil
-        hwnd=win32gui.GetForegroundWindow(); title=win32gui.GetWindowText(hwnd) or ""
-        _,pid=win32process.GetWindowThreadProcessId(hwnd); name=psutil.Process(pid).name()
+        excluded={int(pid) for pid in (exclude_pids or ())}; excluded.add(os.getpid())
+        hwnd=win32gui.GetForegroundWindow(); _,pid=win32process.GetWindowThreadProcessId(hwnd)
+        if pid in excluded:
+            candidates=[]
+            def collect(candidate,_):
+                if not win32gui.IsWindowVisible(candidate): return True
+                title=win32gui.GetWindowText(candidate) or ''
+                if not title.strip(): return True
+                _,candidate_pid=win32process.GetWindowThreadProcessId(candidate)
+                if candidate_pid in excluded: return True
+                try:
+                    process=psutil.Process(candidate_pid)
+                    if process.is_running(): candidates.append((candidate,title,process.name()))
+                except (psutil.Error,OSError): pass
+                return True
+            win32gui.EnumWindows(collect,None)
+            if not candidates: return context
+            hwnd,title,name=candidates[0]
+        else:
+            title=win32gui.GetWindowText(hwnd) or ''; name=psutil.Process(pid).name()
         bounds=win32gui.GetWindowRect(hwnd)
-        context.update({"window_title":_EMAIL.sub("[redacted-email]",title[:180]),"process_name":name[:100],"application":Path(name).stem[:80],"window_bounds":[int(v) for v in bounds]})
-    except Exception: pass
+        context.update({'window_title':_EMAIL.sub('[redacted-email]',title[:180]),'process_name':name[:100],'application':Path(name).stem[:80],'window_bounds':[int(v) for v in bounds]})
+    except Exception:
+        logger.debug('Could not identify active application context',exc_info=True)
     return context
 
 

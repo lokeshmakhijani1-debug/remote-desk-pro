@@ -48,10 +48,10 @@ class WorkflowAssistantTests(unittest.TestCase):
    self.assertNotIn("secret123",sent)
    self.assertNotIn("test-secret",sent)
    self.assertNotIn("private text",sent)
- def test_groq_can_propose_bounded_semantic_plan_not_coordinates(self):
+ def test_groq_notepad_target_and_empty_shortcut_target_are_normalized(self):
   with tempfile.TemporaryDirectory() as td:
    Path(td,"workflow_example.json").write_text(json.dumps({"steps":[{"action":"mouse_down","x":0.3,"y":0.4,"anchor":{"name":"Save","role":"Button"},"context":{"application":"notepad"}}]}))
-   answer={"workflow_file":None,"steps":[{"action":"click","target":{"uia":{"name":"Save","role":"Button"}}}],
+   answer={"workflow_file":None,"steps":[{"action":"wait","target":{"uia":"Window"}},{"action":"click","target":{"name":"Text Editor","role":"Document"}},{"action":"shortcut","key":"ctrl+a","target":None}],
     "reason":"Use the Save control","confidence":0.9,"required_process":"notepad.exe","required_window_contains":"Notes"}
    class Response:
     def __enter__(self): return self
@@ -63,12 +63,14 @@ class WorkflowAssistantTests(unittest.TestCase):
     result=GroqWorkflowPlanner(td).plan("save current notes password=secret123")
    self.assertTrue(result["generated"])
    document=json.loads(result["path"].read_text())
-   self.assertEqual(document["steps"][0]["target"]["uia"]["name"],"Save")
+   self.assertEqual(len(document["steps"]),2)
+   self.assertEqual(document["steps"][0]["target"]["uia"],"Text Editor")
+   self.assertEqual(document["steps"][1]["keys"],["ctrl","a"])
    self.assertNotIn("coordinates",document["steps"][0]["target"])
  def test_groq_rejects_generated_coordinate_plan(self):
   with tempfile.TemporaryDirectory() as td:
    Path(td,"workflow_example.json").write_text(json.dumps({"steps":[{"action":"mouse_down","x":0.3,"y":0.4,"anchor":{"name":"Save","role":"Button"},"context":{"application":"notepad"}}]}))
-   answer={"workflow_file":None,"steps":[{"action":"click","target":{"coordinates":{"x":0.4,"y":0.5}}}],
+   answer={"workflow_file":None,"steps":[{"action":"key","target":{"coordinates":{"x":0.4,"y":0.5}}}],
     "reason":"bad","confidence":0.9,"required_process":"notepad.exe","required_window_contains":"Notes"}
    class Response:
     def __enter__(self): return self
